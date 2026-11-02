@@ -657,3 +657,32 @@ def test_get_fulltext_urls(tmp_path):
     )
     assert db.get_fulltext_urls("n") == {"https://e.com/b"}
     assert db.get_fulltext_urls("other") == set()
+
+
+def test_get_pending_articles_date_ranges(temp_db: Database, sample_source: SourceConfig):
+    """date_ranges selects only articles inside the [start, end) ranges (e.g. one ISO week)."""
+    temp_db.upsert_source(sample_source)
+    for i, ts in enumerate(
+        [
+            datetime(2026, 10, 25, 23, 59),  # W43
+            datetime(2026, 10, 26, 0, 0),  # W44 start
+            datetime(2026, 11, 1, 23, 59),  # W44 end
+            datetime(2026, 11, 2, 0, 0),  # W45 start
+        ]
+    ):
+        temp_db.upsert_article(
+            Article(
+                source_key="test_source",
+                url=f"https://example.com/r-{i}",
+                normalized_url=f"https://example.com/r-{i}",
+                title=f"R{i}",
+                summary="s",
+                content="c",
+                published_at=ts,
+                category="official",
+            )
+        )
+
+    w44 = [("2026-10-26T00:00:00", "2026-11-02T00:00:00")]
+    got = temp_db.get_pending_articles(days=1, limit=10, date_ranges=w44)
+    assert sorted(a.title for a in got) == ["R1", "R2"]  # days is ignored when ranges are given

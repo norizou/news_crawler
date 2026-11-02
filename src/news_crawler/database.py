@@ -661,6 +661,7 @@ class Database:
         retry_failed: bool = False,
         prompt_version: str | None = None,
         exclude_in_flight: bool = True,
+        date_ranges: list[tuple[str, str]] | None = None,
     ) -> list[Article]:
         """Get articles needing AI enrichment within the last N days.
 
@@ -670,8 +671,21 @@ class Database:
         ``exclude_in_flight`` leaves out articles waiting in an unfinished
         batch job, so they are not sent twice.
         """
-        cutoff_iso = (datetime.now() - timedelta(days=days)).isoformat()
-        params: list[Any] = [cutoff_iso, cutoff_iso]
+        if date_ranges:
+            # Explicit [start, end) ranges (e.g. ISO weeks) replace the trailing window.
+            clauses = []
+            params: list[Any] = []
+            for start_iso, end_iso in date_ranges:
+                clauses.append(
+                    "(COALESCE(published_at, fetched_at) >= ?"
+                    " AND COALESCE(published_at, fetched_at) < ?)"
+                )
+                params.extend([start_iso, end_iso])
+            window_sql = "(" + " OR ".join(clauses) + ")"
+        else:
+            cutoff_iso = (datetime.now() - timedelta(days=days)).isoformat()
+            params = [cutoff_iso, cutoff_iso]
+            window_sql = "(published_at >= ? OR (published_at IS NULL AND fetched_at >= ?))"
 
         status_conditions = ["ai_status = 'pending'"]
         if retry_failed:
@@ -686,7 +700,7 @@ class Database:
 
         query = f"""
             SELECT * FROM articles
-            WHERE (published_at >= ? OR (published_at IS NULL AND fetched_at >= ?))
+            WHERE {window_sql}
             AND ({" OR ".join(status_conditions)})
             AND duplicate_of_id IS NULL
         """

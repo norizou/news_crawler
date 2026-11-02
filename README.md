@@ -262,17 +262,21 @@ uv run news-crawler enrich --days 7 --limit 50
 # 失敗した記事の再試行
 uv run news-crawler enrich --days 7 --retry-failed
 
-# 使うLLMを1つに固定（フォールバックしない）
-uv run news-crawler enrich --llm gemini
+# 使うLLMを1つに固定（フォールバックしない）。gemini は既定で Batch API に投入（下記）
+uv run news-crawler enrich --llm gemini --no-batch   # Batch にせず即時実行（LiteLLM 経由）
+
+# 週を指定して要約（ISO週。複数指定可。--days より優先。ダイジェスト更新も指定週のみ）
+uv run news-crawler enrich --llm gemini --week 2026-W45
+uv run news-crawler enrich --llm gemini --week 2026-W44 --week 2026-W45
 
 # ダイジェスト・ワードクラウドの自動更新をスキップ
 uv run news-crawler enrich --no-update-digest
 
-# Gemini Batch API に投入（単価50%引き・非同期）。結果は enrich-collect で回収
-uv run news-crawler enrich --llm gemini --batch
+# Gemini Batch API に投入（単価50%引き・非同期）。--llm gemini なら --batch は既定でオン
+uv run news-crawler enrich --llm gemini
 uv run news-crawler enrich-collect          # 終わったジョブだけ回収（未完了はそのまま）
 uv run news-crawler enrich-collect --wait   # 全ジョブ完了まで待って回収
-uv run news-crawler enrich --llm gemini --batch --wait   # 投入して完了まで待つ
+uv run news-crawler enrich --llm gemini --wait   # 投入して完了まで待つ
 ```
 
 > **ダイジェスト連動の自動更新**: 1件以上の要約が成功すると、`--days` の範囲を含む各週の週次ダイジェスト＋ワードクラウドSVGが自動で再生成されます。ワードクラウドは原文＋AI要約テキストを入力とするため、要約の増加がそのまま反映されます。

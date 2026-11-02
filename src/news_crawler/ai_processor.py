@@ -156,6 +156,7 @@ class AIProcessor:
         days: int = 7,
         limit: int = 50,
         retry_failed: bool = False,
+        date_ranges: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Submit pending articles as one Gemini batch job, packed `pack_size` per request."""
         client = self._batch_client(self.only_endpoint)
@@ -166,6 +167,7 @@ class AIProcessor:
                 limit=limit,
                 retry_failed=retry_failed,
                 prompt_version=self.config.prompt_version,
+                date_ranges=date_ranges,
             )
             if a.id is not None and not self._is_up_to_date(a)
         ]
@@ -325,6 +327,7 @@ class AIProcessor:
         days: int = 7,
         limit: int = 50,
         retry_failed: bool = False,
+        date_ranges: list[tuple[str, str]] | None = None,
     ) -> dict[str, int]:
         """
         Enrich pending articles with AI-generated Japanese title and summary.
@@ -338,6 +341,7 @@ class AIProcessor:
             limit=limit,
             retry_failed=retry_failed,
             prompt_version=self.config.prompt_version,
+            date_ranges=date_ranges,
         )
 
         if not articles:

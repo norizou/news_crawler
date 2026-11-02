@@ -1,7 +1,7 @@
 """Command-line interface for AI Scraper."""
 
 import asyncio
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import click
@@ -27,7 +27,39 @@ def main() -> None:
     """News Scraping System CLI."""
 
 
-def _refresh_weekly_digests(app_config: AppConfig, *, days: int | None = None) -> None:
+def _parse_iso_week(value: str) -> date:
+    """'2026-W44' / '2026W44' / '2026-44' -> Monday of that ISO week."""
+    import re
+
+    m = re.fullmatch(r"(\d{4})-?W?(\d{1,2})", value.strip(), flags=re.IGNORECASE)
+    if not m:
+        raise click.BadParameter(f"invalid ISO week {value!r} (expected e.g. 2026-W44)")
+    try:
+        return date.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
+    except ValueError as e:
+        raise click.BadParameter(f"invalid ISO week {value!r}: {e}") from e
+
+
+def _weeks_to_ranges(weeks: tuple[str, ...]) -> list[tuple[str, str]]:
+    """ISO weeks -> [start, end) ISO timestamp ranges (Monday 00:00 to next Monday 00:00)."""
+    ranges = []
+    for w in weeks:
+        monday = _parse_iso_week(w)
+        ranges.append(
+            (
+                datetime.combine(monday, datetime.min.time()).isoformat(),
+                datetime.combine(monday + timedelta(days=7), datetime.min.time()).isoformat(),
+            )
+        )
+    return ranges
+
+
+def _refresh_weekly_digests(
+    app_config: AppConfig,
+    *,
+    days: int | None = None,
+    date_range: tuple[str, str] | None = None,
+) -> None:
     """Rewrite affected weekly digests (incl. wordcloud SVGs) after data changes.
 
     With ``days=None`` the update window is anchored to the latest article's
@@ -39,7 +71,10 @@ def _refresh_weekly_digests(app_config: AppConfig, *, days: int | None = None) -
     try:
         disabled = [k for k, src in app_config.sources.items() if not src.enabled]
         start_d = end_d = None
-        if days is None:
+        if date_range is not None:
+            start_d, end_d = date_range
+            days = None
+        elif days is None:
             latest_date = get_latest_valid_article_date(
                 db, exclude_source_keys=disabled or None
             )
@@ -70,11 +105,15 @@ def _submit_batch(
     retry_failed: bool,
     wait: bool,
     update_digest: bool,
+    date_ranges: list[tuple[str, str]] | None = None,
+    digest_range: tuple[str, str] | None = None,
 ) -> None:
     """`enrich --batch`: submit one Gemini batch job, optionally waiting for it."""
     try:
         sub = asyncio.run(
-            processor.submit_batch(days=days, limit=limit, retry_failed=retry_failed)
+            processor.submit_batch(
+                days=days, limit=limit, retry_failed=retry_failed, date_ranges=date_ranges
+            )
         )
     except (ValueError, httpx.HTTPError) as e:
         console.print(f"[red]{e}[/red]")
@@ -90,7 +129,10 @@ def _submit_batch(
     if not wait:
         console.print("Collect results later with: [bold]news-crawler enrich-collect[/bold]")
         return
-    _collect_batches(processor, app_config, days, wait=True, update_digest=update_digest)
+    _collect_batches(
+        processor, app_config, days, wait=True, update_digest=update_digest,
+        digest_range=digest_range,
+    )
 
 
 def _collect_batches(
@@ -100,6 +142,7 @@ def _collect_batches(
     *,
     wait: bool,
     update_digest: bool,
+    digest_range: tuple[str, str] | None = None,
 ) -> None:
     try:
         stats = asyncio.run(processor.collect_batches(wait=wait))
@@ -117,7 +160,7 @@ def _collect_batches(
 
     if update_digest and stats["success"] > 0:
         console.print("[cyan]Updating weekly digests and wordcloud...[/cyan]")
-        _refresh_weekly_digests(app_config, days=days)
+        _refresh_weekly_digests(app_config, days=days, date_range=digest_range)
 
 
 @main.command("enrich-collect")
@@ -410,6 +453,12 @@ def report(
     help="Number of days to include in enrichment (default: 7).",
 )
 @click.option(
+    "--week",
+    "weeks",
+    multiple=True,
+    help="Enrich only this ISO week (e.g. 2026-W44). Repeatable. Overrides --days.",
+)
+@click.option(
     "--limit",
     "-l",
     type=int,
@@ -429,11 +478,10 @@ def report(
     help="Use only this endpoint from ai.endpoints (e.g. gemini). Default: ai.endpoint_order.",
 )
 @click.option(
-    "--batch",
-    is_flag=True,
-    default=False,
+    "--batch/--no-batch",
+    default=None,
     help="Submit to the Gemini Batch API (half price, async) instead of calling the LLM now. "
-    "Needs --llm with batch_api settings; collect results with enrich-collect.",
+    "Default: on when --llm gemini, off otherwise. Collect results with enrich-collect.",
 )
 @click.option(
     "--wait",
@@ -461,16 +509,24 @@ def report(
 )
 def enrich(
     days: int,
+    weeks: tuple[str, ...],
     limit: int | None,
     retry_failed: bool,
     llm: str | None,
-    batch: bool,
+    batch: bool | None,
     wait: bool,
     sources_file: Path | None,
     update_digest: bool,
     config_dir: Path,
 ) -> None:
     """Enrich articles with AI-generated Japanese title and summary."""
+    # Validate --week first so a typo fails fast regardless of config.
+    date_ranges = _weeks_to_ranges(weeks) if weeks else None
+    digest_range = None
+    if weeks:
+        mondays = sorted(_parse_iso_week(w) for w in weeks)
+        digest_range = (mondays[0].isoformat(), (mondays[-1] + timedelta(days=6)).isoformat())
+
     app_config = load_config(config_dir, sources_file=sources_file)
 
     if not app_config.ai.enabled:
@@ -480,6 +536,10 @@ def enrich(
     if limit is None:
         limit = app_config.ai.max_articles_per_run
 
+    if batch is None:
+        # `--llm gemini` means the Gemini Batch API unless --no-batch is given.
+        batch = llm == "gemini"
+
     db = Database(app_config.crawler.database_path)
     processor = AIProcessor(app_config.ai, db)
     processor.only_endpoint = llm
@@ -488,15 +548,21 @@ def enrich(
         console.print("[red]--wait is only valid with --batch[/red]")
         raise SystemExit(1)
     if batch:
-        _submit_batch(processor, app_config, db, days, limit, retry_failed, wait, update_digest)
+        _submit_batch(
+            processor, app_config, db, days, limit, retry_failed, wait, update_digest,
+            date_ranges=date_ranges, digest_range=digest_range,
+        )
         return
 
-    console.print(f"Starting AI enrichment for articles from last {days} days...")
+    scope = ", ".join(weeks) if weeks else f"last {days} days"
+    console.print(f"Starting AI enrichment for articles from {scope}...")
     console.print(f"Max articles: {limit}, Retry failed: {retry_failed}")
 
     try:
         stats = asyncio.run(
-            processor.enrich_articles(days=days, limit=limit, retry_failed=retry_failed)
+            processor.enrich_articles(
+                days=days, limit=limit, retry_failed=retry_failed, date_ranges=date_ranges
+            )
         )
     except (RuntimeError, ValueError) as e:
         console.print(f"[red]{e}[/red]")
@@ -527,7 +593,7 @@ def enrich(
 
     if update_digest and stats["success"] > 0:
         console.print("[cyan]Updating weekly digests and wordcloud...[/cyan]")
-        _refresh_weekly_digests(app_config, days=days)
+        _refresh_weekly_digests(app_config, days=days, date_range=digest_range)
 
 
 @main.command()

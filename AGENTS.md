@@ -53,10 +53,13 @@ uv run news-crawler enrich --days 7 --limit 50
 uv run news-crawler enrich --days 7 --retry-failed
 
 # LLM を1つに固定（既定は ai.endpoint_order の先頭から自動選択）
-uv run news-crawler enrich --llm gemini   # 要 .env の LITELLM_API_KEY（LiteLLM経由）
+uv run news-crawler enrich --llm gemini --no-batch   # 即時実行（要 .env の LITELLM_API_KEY、LiteLLM経由）
 
-# Gemini Batch API（半額・非同期。Google 直結で要 .env の GEMINI_API_KEY）。投入→回収の2段
-uv run news-crawler enrich --llm gemini --batch [--wait]
+# 週を指定して enrich（ISO週、複数可。--days より優先）
+uv run news-crawler enrich --llm gemini --week 2026-W45 [--week 2026-W44]
+
+# --llm gemini は既定で Gemini Batch API（半額・非同期。Google 直結で要 .env の GEMINI_API_KEY）。投入→回収の2段
+uv run news-crawler enrich --llm gemini [--wait]
 uv run news-crawler enrich-collect [--wait]
 
 # レポート生成（sources.yaml で enabled: false のソースは既定で自動除外。
@@ -150,8 +153,10 @@ npm run lint:fix
    - `ai.endpoint_order`（既定: `lmstudio_12b` → `lmstudio_local` → `lmstudio_12b_full`）を先頭から試し、`/models` に応答し対象モデルがロード済みの最初のエンドポイントを使う。`--llm NAME` はその1つだけを使う。
    - `lmstudio_12b`（`gemma-4-12b-qat`）は LM Link 経由のリモート機モデルで、`/models` に出たり消えたりすることがある。不在時はローカル常駐の `lmstudio_12b_full`（`gemma-4-12b`、フル精度）へ自動フォールバックする（2026/10/14 追加）。
    - `gemini` は外部送信・従量課金のため既定の順序に入れない。**正規経路は LiteLLM プロキシ（`localhost:4000`、open-webui-stack）経由**で、本物の `GEMINI_API_KEY` は `open-webui-stack/litellm.env` が保持する。news_crawler 側は `.env` の `LITELLM_API_KEY`（LiteLLM マスター/仮想キー、Git に入れない）で認証する。
+   - **Gemini のモデルは `gemini-2.5-flash-lite` だけ**（2026/11/01 追加）。`config.py` の `ALLOWED_GEMINI_MODELS` 以外の `gemini*` モデルを設定すると読み込み時にエラーになる（`ai.model`・各エンドポイント・`batch_api.model` が対象）。2.5-flash-lite が廃止されたら `gemini-3.5-flash-lite` に差し替える。
    - **思考モデルは `max_tokens` を大きくする**（gemma-4 は思考トークンも消費する。500 だと `content` が空になり全件 `Invalid AI response format` で失敗）。**思考を無効化するには `ai.reasoning_effort: "none"`**（2026/10/25 追加。要約用途ではこれで十分速い。エンドポイント別に `reasoning_effort` を上書き可能で、`""` 指定はパラメータ自体を送らない＝gemini 用）。
    - **`pack_size`（2026/10/31 追加）**: エンドポイント別に N 件を1リクエストにまとめる（`gemini` は 10）。応答は `{"articles":[{id,title_ja,summary_ja}]}` を json_schema で強制。欠けた id・不正要素はその記事だけ failed。`pack_size` 未設定（LM Studio 系）は1件1リクエストのまま。
+   - **`--llm gemini` は既定で Batch、`--week` で週指定（2026/11/02 追加）**: `--batch/--no-batch` の既定は「`--llm gemini` なら Batch、それ以外は即時」。即時で回したいときだけ `--no-batch`（この場合のみ LiteLLM 経由）。`--week 2026-W44`（`2026-44` 可・複数可）は月曜0時〜翌月曜0時の `[start,end)` で抽出し、`--days` を無視する（`get_pending_articles(date_ranges=...)`）。週指定時のダイジェスト更新は指定週だけ。
    - **`--batch` / `enrich-collect`（2026/10/31 追加）**: `batch_api` を持つエンドポイントだけ。LiteLLM 1.106 は Gemini(AI Studio) の batch を中継できないため `gemini_batch.py` が `generativelanguage.googleapis.com` を直接叩く（`GEMINI_API_KEY`）。Batch では LiteLLM の `/models` 疎通確認をしない。投入中の記事は `ai_batch_jobs`/`ai_batch_items` で管理し `get_pending_articles` から除外。実 API は Operation 包みで `metadata.state = BATCH_STATE_*` を返す（`JOB_STATE_*` に正規化して保存。結果保存後は `COLLECTED`）。
    - **トークン・料金の記録（2026/10/31 追加）**: リクエスト単位の実数を `ai_usage`、記事ごとの按分（最大剰余法で合計一致）を `articles.ai_input_tokens/ai_output_tokens/ai_cost_usd` に保存。単価はエンドポイントの `pricing`（Batch は `batch_discount` 倍）。digest の front matter に `llm_input_tokens`・`llm_output_tokens`・`llm_cost_usd`・`llm_cost_jpy`（`report.usd_jpy_rate`）・`llm_usage`（モデル別）を出す。本文には書かない。
    - 記録される `ai_model` は実際に使ったモデル。
