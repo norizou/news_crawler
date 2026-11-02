@@ -276,3 +276,21 @@ report:
     assert app_config.crawler.output_dir == "output"
     assert app_config.report.output_dir == "/path/to/custom_reports"
 
+
+
+def test_gemini_model_allowlist():
+    import pytest
+
+    from news_crawler.config import AIConfig, AIEndpoint, GeminiBatchConfig
+
+    ok = AIEndpoint(name="gemini", proxy_url="http://x/v1", model="gemini-2.5-flash-lite")
+    assert ok.model == "gemini-2.5-flash-lite"
+    # 非 Gemini モデルは制限しない
+    assert AIEndpoint(name="lm", proxy_url="http://x/v1", model="google/gemma-4-12b-qat")
+    for bad in ("gemini-2.5-pro", "gemini/gemini-2.5-pro", "models/gemini-2.5-flash"):
+        with pytest.raises(ValueError, match="not allowed"):
+            AIEndpoint(name="gemini", proxy_url="http://x/v1", model=bad)
+    with pytest.raises(ValueError, match="not allowed"):
+        GeminiBatchConfig(model="gemini-2.5-pro")
+    with pytest.raises(ValueError, match="not allowed"):
+        AIConfig(model="gemini-2.5-pro")

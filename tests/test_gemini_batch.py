@@ -120,7 +120,7 @@ def batch_config(ai_config: AIConfig) -> AIConfig:
         AIEndpoint(
             name="gemini",
             proxy_url="http://litellm/v1",
-            model="gemini-test",
+            model="gemini-2.5-flash-lite",
             pack_size=2,
             batch_api=GeminiBatchConfig(api_key_env="TEST_GEMINI_KEY", poll_interval=5),
         ),
@@ -189,7 +189,7 @@ async def test_submit_batch_packs_and_records_job(batch_processor, temp_db):
 
     assert sub == {"job_name": "batches/job1", "articles": 3, "requests": 2}
     model, requests, _ = batch_processor.fake_client.submitted[0]
-    assert model == "gemini-test"
+    assert model == "gemini-2.5-flash-lite"
     assert [key for key, _ in requests] == ["pack-0000", "pack-0001"]
     first = requests[0][1]
     assert first["generationConfig"]["responseSchema"]["type"] == "OBJECT"
@@ -226,7 +226,7 @@ async def test_collect_saves_results_and_closes_job(batch_processor, temp_db, fa
     for article in saved:
         assert done[article.id].ai_status == "completed"
         assert done[article.id].title_ja == f"題{article.id}"
-        assert done[article.id].ai_model == "gemini-test"
+        assert done[article.id].ai_model == "gemini-2.5-flash-lite"
 
 
 @pytest.mark.asyncio

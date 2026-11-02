@@ -12,6 +12,21 @@ from news_crawler.models import SourceConfig
 # Load environment variables from .env file
 load_dotenv()
 
+# Gemini で使ってよいモデル（外部送信・従量課金のため明示的に限定する）。
+# gemini-2.5-flash-lite が廃止されたら gemini-3.5-flash-lite に差し替える予定。
+ALLOWED_GEMINI_MODELS = frozenset({"gemini-2.5-flash-lite"})
+
+
+def check_gemini_model(model: str | None) -> str | None:
+    """Reject Gemini models outside ALLOWED_GEMINI_MODELS (non-Gemini models pass through)."""
+    if model is None:
+        return model
+    bare = model.removeprefix("models/").removeprefix("gemini/")
+    if bare.startswith("gemini") and bare not in ALLOWED_GEMINI_MODELS:
+        allowed = ", ".join(sorted(ALLOWED_GEMINI_MODELS))
+        raise ValueError(f"Gemini model {model!r} is not allowed (allowed: {allowed})")
+    return model
+
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a professional translator and summarizer. "
@@ -74,6 +89,11 @@ class GeminiBatchConfig(BaseModel):
         default=30.0, description="Seconds between status checks with --wait"
     )
 
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: str | None) -> str | None:
+        return check_gemini_model(v)
+
 
 class AIEndpoint(BaseModel):
     """One OpenAI-compatible LLM endpoint that enrichment can use."""
@@ -106,6 +126,11 @@ class AIEndpoint(BaseModel):
     pricing: ModelPricing | None = Field(
         default=None, description="Token prices for cost recording (None = tokens only)"
     )
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: str) -> str:
+        return check_gemini_model(v)
 
     @field_validator("pack_size")
     @classmethod
@@ -164,6 +189,12 @@ class AIConfig(BaseModel):
         default=DEFAULT_SYSTEM_PROMPT,
         description="System prompt for AI translation and summarization",
     )
+
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: str) -> str:
+        return check_gemini_model(v)
 
     @field_validator("system_prompt")
     @classmethod
