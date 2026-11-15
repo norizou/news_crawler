@@ -184,6 +184,13 @@ uv run news-crawler report --period month --exclude-duplicates
 
 ワードクラウド（原文＋AI要約テキスト対象）は、まず SudachiPy による日本語の形態素解析を試み、結果が空の場合のみ英数字抽出にフォールバックします。日本語フォントは `_detect_japanese_font()` が代表的なインストールパスを自動探索し、見つからない場合は matplotlib が認識済みのフォント一覧から CJK 対応フォント（Hiragino・Noto Sans JP 等）を名前で検索します。特定のフォントを使いたい場合は `config/crawler.yaml` の `report.japanese_font_path` で明示指定できます。
 
+ワードクラウドは、型（マスク）画像を指定するとその形の内側に単語を詰めて描きます。競馬用の設定では漢字の「馬」の形（`config/wordcloud_mask_keiba.png`）を使い、単語の後ろに同じ形を薄く敷きます。
+
+- 指定は `config/crawler.yaml` の `report.wordcloud_mask_path` です。空にすると従来の長方形に戻ります。ファイルが見つからないときも、警告を出して長方形で描きます。
+- 型は白地に黒いシルエットの画像です（透過部分は外側として扱います）。縦横比を保ったまま `report.wordcloud_width`×`report.wordcloud_height` のキャンバスに収め、中央に置きます。
+- 最大の文字サイズはキャンバスの高さで決まります（高さ720pxで50px）。頻度上位の語の長さに左右されないので、週ごとに文字の大きさがぶれません。大きい単語を置いたあと、4文字以下の単語を小さいサイズで繰り返し流し込んで隙間を埋めます。
+- 別の絵に差し替えるときは、同じ形式の PNG を用意してパスを書き換えます。同梱の型は Noto Sans JP（SIL Open Font License 1.1）のいちばん太い「馬」から `scripts/make_wordcloud_mask.py --aspect 16:9` で作ったものです。16:9（1280×720）のキャンバスいっぱいに広がるよう、字を横に引き伸ばしています。画が細い字形だと単語が入らないので、太い字形を使います。
+
 ---
 
 ### 重複記事の検出（クロスソース Dedupe）

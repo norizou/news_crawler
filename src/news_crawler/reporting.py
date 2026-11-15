@@ -99,7 +99,11 @@ def render_wordcloud_section(
         wc_filename = f"{md_path.stem}_wordcloud.svg"
         wc_path = assets_dir / wc_filename
         if viz.generate_wordcloud(
-            freq, wc_path, width=cfg.wordcloud_width, height=cfg.wordcloud_height
+            freq,
+            wc_path,
+            width=cfg.wordcloud_width,
+            height=cfg.wordcloud_height,
+            mask_path=cfg.wordcloud_mask_path,
         ):
             rel_link = f"{cfg.output_assets_name}/{wc_filename}"
             lines.append(f"![ワードクラウド]({rel_link})")

@@ -241,6 +241,13 @@ class ReportConfig(BaseModel):
     output_assets_name: str = Field(default="svg", description="Name of assets directory")
     wordcloud_width: int = Field(default=800, description="Word cloud width")
     wordcloud_height: int = Field(default=400, description="Word cloud height")
+    wordcloud_mask_path: str = Field(
+        default="",
+        description=(
+            "Path to a silhouette image (dark shape on white) that words are packed into; "
+            "empty for a plain rectangle"
+        ),
+    )
     usd_jpy_rate: float = Field(
         default=150.0, description="JPY per USD for llm_cost_jpy in digest front matter"
     )

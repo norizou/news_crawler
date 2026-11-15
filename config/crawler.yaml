@@ -10,8 +10,11 @@ report:
   visualize: true
   japanese_font_path: ""
   output_assets_name: "svg"
-  wordcloud_width: 800
-  wordcloud_height: 400
+  wordcloud_width: 1280
+  wordcloud_height: 720
+  # 単語を詰める型（白地に黒のシルエット）。空にすると長方形に戻る。
+  # 同梱の型は「馬」を 16:9 に引き伸ばしたもの。作り直しは scripts/make_wordcloud_mask.py --aspect 16:9
+  wordcloud_mask_path: "config/wordcloud_mask_keiba.png"
   usd_jpy_rate: 150   # digest の llm_cost_jpy 換算レート（円/USD）
   ai_keywords_path: "config/keiba_keywords.yaml"
   sudachi_config_path: "config/sudachi.json"
