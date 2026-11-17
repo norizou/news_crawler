@@ -84,7 +84,8 @@ sources:
     name: "スポニチ競馬Web"
     category: "sports_paper"
     fetch_method: "html"
-    enabled: false # ソース絞り込み（JRA・日刊・netkeiba・ラジオNIKKEIのみ残す）のため無効化（2026-10-31）
+    enabled: true
+    digest: false # クロールのみ（DB に貯めて topic/search で使う。digest には載せない）。2026-10-31 に一度無効化→2026-11-15 再開
     base_url: "https://keiba.sponichi.co.jp/"
     list_url: "https://keiba.sponichi.co.jp/"
     article_list_selector: "a[href^='/news/2']"
@@ -96,7 +97,8 @@ sources:
     name: "サンスポZBAT! 中央競馬"
     category: "sports_paper"
     fetch_method: "html"
-    enabled: false # ソース絞り込みのため無効化（2026-10-31）
+    enabled: true
+    digest: false # クロールのみ（同上）。2026-10-31 に一度無効化→2026-11-15 再開
     base_url: "https://www.sanspo.com/"
     list_url: "https://www.sanspo.com/race/keiba/"
     article_list_selector: "a[href^='/race/article/']"

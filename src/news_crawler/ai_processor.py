@@ -65,6 +65,8 @@ class AIProcessor:
         self.sleeper = sleeper or asyncio.sleep
         self.active_endpoint: str | None = None
         self.only_endpoint: str | None = None
+        # Sources to skip (crawl-only, digest: false). Set by the CLI.
+        self.exclude_source_keys: list[str] = []
         self._auth_env: str | None = None
         self.batch_client_factory: Callable[[str, str], GeminiBatchClient] = GeminiBatchClient
         self.batch_poll_interval: float = 30.0
@@ -168,6 +170,7 @@ class AIProcessor:
                 retry_failed=retry_failed,
                 prompt_version=self.config.prompt_version,
                 date_ranges=date_ranges,
+                exclude_source_keys=self.exclude_source_keys or None,
             )
             if a.id is not None and not self._is_up_to_date(a)
         ]
@@ -342,6 +345,7 @@ class AIProcessor:
             retry_failed=retry_failed,
             prompt_version=self.config.prompt_version,
             date_ranges=date_ranges,
+            exclude_source_keys=self.exclude_source_keys or None,
         )
 
         if not articles:

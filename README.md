@@ -126,6 +126,8 @@ uv run news-crawler crawl --dry-run
 > `google_news_keiba` / `google_news_jra` は、同一の配信記事を Yahoo!ニュース・UMATOKU・各地方紙など数十のポータル名義で重複配信するため無効化しています（2026-09-18）。個別ニュースサイトの一次情報は `netkeiba` 等の他ソースで収集済みです。
 >
 > `sources.yaml` で `enabled: false` にしたソースは、`report` コマンドが既定で自動除外します（無効化前にDBへ蓄積済みの過去記事も対象）。手動で `--exclude-source` を指定する必要はありません。
+>
+> `enabled: true` のまま `digest: false` にすると**クロールのみ**のソースになります。DB には貯めて `topic`・`search`・`export-comments` で使いますが、ダイジェスト（とワードクラウド）には載せず、`enrich` は既定で要約します（2026/11/18〜。外したいときは `--exclude-crawl-only`）。`dedupe` はこのソースを正本に選びません（他のソースに同じ記事があれば、そちらを残します）。
 
 ---
 
@@ -254,6 +256,18 @@ uv run news-crawler search "武豊"
 
 # カテゴリ絞り込み検索（公式発表のみ等）
 uv run news-crawler search "重賞" --category official
+```
+
+### キーワード別の時系列まとめ（`topic`）
+
+馬名・騎手名などを含む記事を**全件**集めて、古い順の時系列 Markdown にします（上限なし）。
+タイトルと要約（原文・AI 日本語版）の部分一致で、複数の語は OR 条件です。
+見出しが同じ記事は媒体が違っても1件にまとめます。
+
+```bash
+uv run news-crawler topic ジュウリョクピエロ ピエちゃん --since 2026-09-01   # 標準出力へ
+uv run news-crawler topic 今村聖奈 --days 30 --out topics/今村聖奈.md       # ファイルへ
+uv run news-crawler topic 武豊 --in-content --include-duplicates          # 本文・重複記事も対象
 ```
 
 ---

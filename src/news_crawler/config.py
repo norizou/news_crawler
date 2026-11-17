@@ -270,6 +270,18 @@ class AppConfig(BaseModel):
     report: ReportConfig = Field(default_factory=ReportConfig)
     sources: dict[str, SourceConfig] = Field(default_factory=dict)
 
+    def digest_excluded_sources(self) -> list[str]:
+        """Sources left out of the digest: disabled ones and crawl-only (``digest: false``)."""
+        return [k for k, s in self.sources.items() if not s.enabled or not s.digest]
+
+    def crawl_only_sources(self) -> list[str]:
+        """Enabled sources that are crawled but kept out of the digest."""
+        return [k for k, s in self.sources.items() if s.enabled and not s.digest]
+
+    def secondary_sources(self) -> set[str]:
+        """Sources that must not be the canonical copy in dedupe (all digest-excluded ones)."""
+        return set(self.digest_excluded_sources())
+
 
 def load_config(
     config_dir: str | Path = "config",

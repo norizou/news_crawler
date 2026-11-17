@@ -39,6 +39,12 @@ class SourceConfig(BaseModel):
     category: str = Field(default="general", description="Category (official, media, oss, etc.)")
     fetch_method: FetchMethod = Field(default=FetchMethod.RSS, description="Fetch method")
     enabled: bool = Field(default=True, description="Whether the source is active")
+    digest: bool = Field(
+        default=True,
+        description="Show this source in the weekly digest. False = crawl-only: stored in "
+        "the DB for topic/search/export-comments, but left out of the digest, its "
+        "wordcloud and default enrich, and never chosen as the canonical copy by dedupe.",
+    )
     base_url: str = Field(description="Base URL of the website")
     feed_url: str | None = Field(default=None, description="RSS/Atom feed URL")
     list_url: str | None = Field(

@@ -307,9 +307,12 @@ def run_digest_update(
     query_end = datetime.combine(end_sunday + timedelta(days=1), time.min)
 
     if dedupe_first:
-        run_dedupe(db, query_start, query_end, dry_run=False)
+        run_dedupe(
+            db, query_start, query_end, dry_run=False,
+            secondary_sources=app_config.secondary_sources(),
+        )
 
-    disabled = [k for k, src in app_config.sources.items() if not src.enabled]
+    disabled = app_config.digest_excluded_sources()
     articles = db.get_articles_in_range(
         query_start,
         query_end,

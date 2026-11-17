@@ -79,6 +79,9 @@ uv run news-crawler digest --days 7 --only-summarized
 # 検索 (FTS5、英文・日本語対応)
 uv run news-crawler search "キーワード"
 
+# キーワードを含む記事を全件・古い順の時系列 Markdown に（複数語は OR。要約づくり用。--out でファイルへ）
+uv run news-crawler topic ジュウリョクピエロ ピエちゃん --since 2026-09-01 [--until ...] [--in-content] [--out PATH]
+
 # 統計確認 (AI処理ステータス含む)
 uv run news-crawler stats
 
@@ -167,7 +170,13 @@ npm run lint:fix
    - `normalizer.parse_datetime()` がオフセット付き（`Z` / `+00:00` / `+09:00`）を JST に変換してオフセットを外す。SQLite 上の範囲検索は文字列比較のため、表記を統一しないと日付境界がずれる。
    - 旧データ（オフセット付き混在）は `scripts/normalize_published_at.py --apply` で一括変換済み（冪等。バックアップを自動作成）。
 
-6. **週次ダイジェスト（`digest`）は月曜始まりの1週間単位で丸ごと書く冪等な出力**:
+6. **クロールのみのソース（`digest: false`、2026/11/15 追加）**:
+   - `enabled` は「クロールするか」、`digest` は「ダイジェストに載せるか」。`digest: false` のソースは DB に貯めて `topic`・`search`・`export-comments` で使うが、digest・ワードクラウド・legacy `report` からは外す（`AppConfig.digest_excluded_sources()`）。
+   - `dedupe` は `digest: false` のソースを正本に選ばない（`secondary_sources`）。公開が早いだけで正本になると、digest がそのソースを隠したときに話題ごと消えるため。
+   - `enrich` は既定で `digest: false` のソースも要約する（2026/11/18〜。外すときは `--exclude-crawl-only`）。`topic` は AI 要約がなければ原文の要約を出す。
+   - 現在の対象はスポニチ（`sponichi`）・サンスポ（`sanspo`）。
+
+7. **週次ダイジェスト（`digest`）は月曜始まりの1週間単位で丸ごと書く冪等な出力**:
    - 出力先は `<report.output_dir>/<YYYY>/digest_<YYYY>-W<ww>.md`（ISO週番号）。同じ週に何度実行しても該当週の1ファイルに上書きアップデートされ、ファイルは増えない。
    - 指定期間は自動的に月曜 00:00 〜 日曜 23:59 の週境界へ拡張して取得するため、週の途中実行でも週前半の記事が消えることはない。
    - ワードクラウドは原文＋AI要約テキストから1枚（`svg/digest_<YYYY>-W<ww>_wordcloud.svg`）を生成して Markdown からリンク参照する。`crawl` と `enrich`（成功時）の両方で対象週が自動再生成される。

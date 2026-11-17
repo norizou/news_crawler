@@ -662,6 +662,7 @@ class Database:
         prompt_version: str | None = None,
         exclude_in_flight: bool = True,
         date_ranges: list[tuple[str, str]] | None = None,
+        exclude_source_keys: list[str] | None = None,
     ) -> list[Article]:
         """Get articles needing AI enrichment within the last N days.
 
@@ -704,6 +705,9 @@ class Database:
             AND ({" OR ".join(status_conditions)})
             AND duplicate_of_id IS NULL
         """
+        if exclude_source_keys:
+            query += f" AND source_key NOT IN ({', '.join('?' * len(exclude_source_keys))})"
+            params.extend(exclude_source_keys)
         if exclude_in_flight:
             query += f"""
             AND id NOT IN (
@@ -1124,6 +1128,39 @@ class Database:
         with self.connection() as conn:
             cur = conn.execute(query, params)
             rows = cur.fetchall()
+            return [self._row_to_article(row) for row in rows]
+
+    def find_articles_by_keywords(
+        self,
+        keywords: list[str],
+        *,
+        in_content: bool = False,
+        exclude_duplicates: bool = True,
+    ) -> list[Article]:
+        """Articles whose title/summary (original or Japanese) contain any keyword.
+
+        Plain substring match (LIKE) instead of FTS: exhaustive and independent of the
+        trigram minimum length, which matters for collecting every mention of a topic.
+        """
+        terms = [k for k in (kw.strip() for kw in keywords) if k]
+        if not terms:
+            return []
+        fields = ["title", "summary", "title_ja", "summary_ja"]
+        if in_content:
+            fields.append("content")
+        clauses: list[str] = []
+        params: list[Any] = []
+        for term in terms:
+            escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            for field in fields:
+                clauses.append(f"{field} LIKE ? ESCAPE '\\'")
+                params.append(f"%{escaped}%")
+        query = f"SELECT * FROM articles WHERE ({' OR '.join(clauses)})"
+        if exclude_duplicates:
+            query += " AND duplicate_of_id IS NULL"
+        query += " ORDER BY COALESCE(published_at, fetched_at), id"
+        with self.connection() as conn:
+            rows = conn.execute(query, params).fetchall()
             return [self._row_to_article(row) for row in rows]
 
     def reset_duplicates_in_range(self, start_at: datetime, end_at: datetime) -> int:

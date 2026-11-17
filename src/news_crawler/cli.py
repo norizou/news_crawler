@@ -69,7 +69,7 @@ def _refresh_weekly_digests(
     """
     db = Database(app_config.crawler.database_path)
     try:
-        disabled = [k for k, src in app_config.sources.items() if not src.enabled]
+        disabled = app_config.digest_excluded_sources()
         start_d = end_d = None
         if date_range is not None:
             start_d, end_d = date_range
@@ -419,7 +419,7 @@ def report(
 
     # Sources disabled in config (e.g. Google News aggregators) are excluded from
     # reports by default too, since old crawled articles remain in the database.
-    disabled_source_keys = [key for key, src in app_config.sources.items() if not src.enabled]
+    disabled_source_keys = app_config.digest_excluded_sources()
     combined_exclude_source_keys = sorted(set(exclude_source_keys) | set(disabled_source_keys))
 
     try:
@@ -497,6 +497,12 @@ def report(
     help="Path to custom sources configuration YAML file.",
 )
 @click.option(
+    "--include-crawl-only/--exclude-crawl-only",
+    default=True,
+    help="Summarize crawl-only sources (digest: false) too (default: True). "
+    "Use --exclude-crawl-only to skip them.",
+)
+@click.option(
     "--update-digest/--no-update-digest",
     default=True,
     help="Update affected weeks' digests and wordcloud after enriching (default: True).",
@@ -516,6 +522,7 @@ def enrich(
     batch: bool | None,
     wait: bool,
     sources_file: Path | None,
+    include_crawl_only: bool,
     update_digest: bool,
     config_dir: Path,
 ) -> None:
@@ -543,6 +550,8 @@ def enrich(
     db = Database(app_config.crawler.database_path)
     processor = AIProcessor(app_config.ai, db)
     processor.only_endpoint = llm
+    if not include_crawl_only:
+        processor.exclude_source_keys = app_config.crawl_only_sources()
 
     if wait and not batch:
         console.print("[red]--wait is only valid with --batch[/red]")
@@ -649,6 +658,68 @@ def search(query: str, category: str | None, limit: int, config_dir: Path) -> No
 
 
 @main.command()
+@click.argument("keywords", nargs=-1, required=True)
+@click.option("--since", type=click.DateTime(["%Y-%m-%d"]), default=None,
+              help="Start date (inclusive, YYYY-MM-DD).")
+@click.option("--until", type=click.DateTime(["%Y-%m-%d"]), default=None,
+              help="End date (inclusive, YYYY-MM-DD).")
+@click.option("--days", "-d", type=int, default=None,
+              help="Last N days (ignored when --since is given).")
+@click.option("--in-content", is_flag=True, default=False,
+              help="Also match the article body (noisier: result lists etc.).")
+@click.option("--include-duplicates", is_flag=True, default=False,
+              help="Keep articles marked as duplicates by dedupe.")
+@click.option("--out", "-o", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Write Markdown to this file instead of stdout.")
+@click.option(
+    "--config-dir",
+    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
+    default="config",
+    help="Path to configuration directory.",
+)
+def topic(
+    keywords: tuple[str, ...],
+    since: datetime | None,
+    until: datetime | None,
+    days: int | None,
+    in_content: bool,
+    include_duplicates: bool,
+    out: Path | None,
+    config_dir: Path,
+) -> None:
+    """Timeline of every article mentioning KEYWORDS (OR), oldest first, as Markdown."""
+    from news_crawler.topic import collapse_same_story, find_topic_articles, render_topic
+
+    app_config = load_config(config_dir)
+    db = Database(app_config.crawler.database_path)
+
+    start = since.date() if since else None
+    if start is None and days is not None:
+        start = date.today() - timedelta(days=days - 1)
+    end = until.date() if until else None
+
+    arts = find_topic_articles(
+        db, list(keywords), start=start, end=end,
+        in_content=in_content, include_duplicates=include_duplicates,
+    )
+    if not arts:
+        console.print(f"[yellow]No articles found for:[/yellow] {' / '.join(keywords)}")
+        return
+
+    items = collapse_same_story(arts)
+    names = {k: src.name for k, src in app_config.sources.items()}
+    md = render_topic(list(keywords), items, names, start=start, end=end)
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(md, encoding="utf-8")
+        console.print(
+            f"[green]Wrote {len(items)} stories ({len(arts)} articles) to[/green] {out}"
+        )
+    else:
+        click.echo(md, nl=False)
+
+
+@main.command()
 @click.option(
     "--days",
     "-d",
@@ -730,7 +801,8 @@ def dedupe(
         return
 
     matches = run_dedupe(
-        db, start_at, end_at, dry_run=dry_run, min_title_len=min_title_len
+        db, start_at, end_at, dry_run=dry_run, min_title_len=min_title_len,
+        secondary_sources=app_config.secondary_sources(),
     )
 
     mode_text = "[yellow][DRY RUN][/yellow] " if dry_run else ""
