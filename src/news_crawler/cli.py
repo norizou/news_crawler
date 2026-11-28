@@ -14,6 +14,12 @@ from news_crawler.coordinator import CrawlCoordinator
 from news_crawler.database import Database
 from news_crawler.dedupe import DEFAULT_MIN_TITLE_LEN, run_dedupe
 from news_crawler.digest import get_latest_valid_article_date, run_digest_update
+from news_crawler.horse_comments import (
+    comment_stats,
+    import_csv_files,
+    resolve_csv_paths,
+    search_comments,
+)
 from news_crawler.reporting import generate_markdown_report, resolve_report_period
 from news_crawler.target_exporter import TargetCommentExporter, get_latest_race_date
 
@@ -936,6 +942,126 @@ def digest(
             "(re-dated article; writing it would overwrite that week's digest)[/yellow]"
         )
     console.print(f"[green]Wrote {len(written)} weekly digest(s) under {root}[/green]")
+
+
+def _default_goku_comment_dir(app_config: AppConfig) -> Path | None:
+    """`10_KEIBA/30_日刊極ウマ/短評談話`, next to the report output dir (10_KEIBA/10_News_crawl)."""
+    if not app_config.report.output_dir:
+        return None
+    return Path(app_config.report.output_dir).expanduser().parent / "30_日刊極ウマ" / "短評談話"
+
+
+@main.command("import-goku-comments")
+@click.option(
+    "--dir",
+    "csv_dir",
+    type=click.Path(file_okay=False, dir_okay=True, path_type=Path),
+    default=None,
+    help="Directory of scraper CSVs (YYYYMMDD.csv). Default: 10_KEIBA/30_日刊極ウマ/短評談話 "
+    "next to report.output_dir.",
+)
+@click.option(
+    "--date",
+    "-d",
+    "dates",
+    multiple=True,
+    help="Race date YYYYMMDD to import (repeatable). Default: every CSV in the directory.",
+)
+@click.option("--dry-run", is_flag=True, help="Count rows without writing to the database.")
+@click.option(
+    "--config-dir",
+    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
+    default="config",
+    help="Path to configuration directory.",
+)
+def import_goku_comments(
+    csv_dir: Path | None, dates: tuple[str, ...], dry_run: bool, config_dir: Path
+) -> None:
+    """Import 極ウマ 短評・関係者談話 CSVs into the horse_comments table (idempotent)."""
+    app_config = load_config(config_dir)
+    directory = csv_dir or _default_goku_comment_dir(app_config)
+    if directory is None:
+        console.print("[red]Error:[/red] --dir is required when report.output_dir is not set.")
+        raise SystemExit(1)
+    paths = resolve_csv_paths(directory, list(dates) or None)
+    missing = [p for p in paths if not p.exists()]
+    if missing:
+        for p in missing:
+            console.print(f"[red]Not found:[/red] {p}")
+        raise SystemExit(1)
+    if not paths:
+        console.print(f"[yellow]No YYYYMMDD.csv files in {directory}[/yellow]")
+        return
+
+    db = Database(app_config.crawler.database_path)
+    stats = import_csv_files(db, paths, dry_run=dry_run)
+    prefix = "(dry-run) " if dry_run else ""
+    console.print(
+        f"{prefix}Files: {stats.files}  Inserted: {stats.inserted}  Updated: {stats.updated}  "
+        f"Unchanged: {stats.unchanged}  Skipped: {stats.skipped}"
+    )
+    if not dry_run:
+        info = comment_stats(db)
+        console.print(
+            f"horse_comments: {info['rows']} rows (談話あり {info['with_danwa']}) "
+            f"{info['first']} .. {info['last']}"
+        )
+
+
+@main.command("search-comments")
+@click.argument("query", required=False, default="")
+@click.option("--horse", help="Horse name (substring).")
+@click.option("--speaker", help="Speaker of the 談話, e.g. 畠山師 (substring).")
+@click.option("--from", "date_from", help="From race date (YYYY-MM-DD).")
+@click.option("--to", "date_to", help="To race date (YYYY-MM-DD).")
+@click.option("--venue", help="Venue name (東京) or JRA code (05).")
+@click.option("--limit", "-l", default=50, show_default=True, help="Max rows.")
+@click.option(
+    "--config-dir",
+    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
+    default="config",
+    help="Path to configuration directory.",
+)
+def search_comments_cmd(
+    query: str,
+    horse: str | None,
+    speaker: str | None,
+    date_from: str | None,
+    date_to: str | None,
+    venue: str | None,
+    limit: int,
+    config_dir: Path,
+) -> None:
+    """Search imported 短評・関係者談話 (full text over horse, speaker, 短評, 談話, race name)."""
+    if not any([query, horse, speaker, date_from, date_to, venue]):
+        console.print("[red]Error:[/red] give a QUERY or at least one filter option.")
+        raise SystemExit(1)
+    app_config = load_config(config_dir)
+    db = Database(app_config.crawler.database_path)
+    results = search_comments(
+        db,
+        query,
+        horse=horse,
+        speaker=speaker,
+        date_from=date_from,
+        date_to=date_to,
+        venue=venue,
+        limit=limit,
+    )
+    if not results:
+        console.print("[yellow]No matching comments.[/yellow]")
+        return
+    table = Table(title=f"短評・談話: {len(results)} 件")
+    table.add_column("レース", no_wrap=True)
+    table.add_column("馬番", justify="right")
+    table.add_column("馬名", no_wrap=True)
+    table.add_column("短評", no_wrap=True)
+    table.add_column("談話")
+    for c in results:
+        talk = f"（{c.speaker}{c.arrow}）{c.danwa}" if c.danwa else ""
+        race = c.race_label + (f" {c.race_name}" if c.race_name else "")
+        table.add_row(race, str(c.umaban), c.horse_name, c.tanpyo, talk)
+    console.print(table)
 
 
 if __name__ == "__main__":

@@ -80,6 +80,11 @@ uv run news-crawler export-comments
 uv run news-crawler export-comments --race ながつき
 uv run news-crawler export-comments --date 2026-09-19 --venue 中山
 
+# 出走馬の短評・関係者談話（極ウマ）の取込と検索。専用テーブル horse_comments（articles とは別・AI要約の対象外）
+# CSV は Vault 側 goku_uma_fetch.py が 10_KEIBA/30_日刊極ウマ/短評談話/YYYYMMDD.csv に出力する
+uv run news-crawler import-goku-comments [-d 20261129] [--dry-run]
+uv run news-crawler search-comments "馬名や言葉" [--speaker 黒岩師] [--from 2026-11-01] [--venue 東京]
+
 # 競馬用 Sudachi ユーザー辞書のビルド (dict/keiba_user_*.dic を生成)
 uv run python scripts/build_keiba_dict.py dict/keiba_dict.csv --pckeiba
 ```

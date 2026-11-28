@@ -236,6 +236,29 @@ uv run news-crawler export-comments --date 2026-09-12 --schedule "中山:4:3,阪
 
 ---
 
+### 出走馬の短評・関係者談話（日刊スポーツ極ウマ）の取込と検索
+
+日刊スポーツ「極ウマ」の馬柱にある、出走馬ごとの**短評**と**関係者談話**をDBに取り込み、馬名・話者・言葉で検索できます。取得は Vault 側のスクレイパー（`10_KEIBA/30_日刊極ウマ/goku_uma_fetch.py`）が行い、`30_日刊極ウマ/短評談話/YYYYMMDD.csv`（UTF-8）に書きます。このコマンドはそのCSVを読み込みます。
+
+```bash
+# 取込（既定は report.output_dir の隣の 10_KEIBA/30_日刊極ウマ/短評談話 にある全CSV。何度実行しても同じ結果）
+uv run news-crawler import-goku-comments
+uv run news-crawler import-goku-comments -d 20261129          # 日付を指定
+uv run news-crawler import-goku-comments --dry-run            # 件数だけ確認
+
+# 検索（新しい順。条件はすべて AND）
+uv run news-crawler search-comments "ピンキープロミス"           # 馬の談話の履歴
+uv run news-crawler search-comments "距離延長"                   # 言葉で検索（短評・談話・馬名・話者・レース名）
+uv run news-crawler search-comments --speaker 黒岩師 --from 2026-11-01
+uv run news-crawler search-comments "叩き" --venue 東京 -l 20
+```
+
+- **専用テーブル**: `horse_comments`（1頭1行。キーは日付・場・R・馬番）。`articles` とは別なので、AI要約・ダイジェスト・TARGETレースコメント出力の対象にはなりません。
+- **取り直し**: 同じ日付のCSVを取り込み直すと、変わった行だけ上書きします（`Updated`）。古い形式のCSV（`umacode`・`race_name` 列なし）で取り込み直しても、既に入っている馬コードとレース名は残します。
+- **全文検索**: FTS5 の trigram 索引です。3文字以上の語は索引で、2文字以下の語（「叩き」など）は `LIKE` で探します。
+- **馬コード**: `goku_umacode` は極ウマ独自のコードで、JRA の血統登録番号ではありません。JRA-VAN のデータと結び付けるときは「日付・場コード・R・馬番」を使います。
+- 談話はレース単位で付き、午前の早いレース（未勝利戦など）は短評だけのことが多いです。
+
 ### 記事の検索 (FTS5 全文検索)
 
 SQLite の FTS5 全文検索インデックスを利用して、蓄積された記事を瞬時に検索できます。
@@ -362,6 +385,7 @@ news_crawler/
 │       ├── digest.py           # 週次ダイジェスト（<年>/digest_<YYYY>-W<ww>.md）
 │       ├── ai_processor.py     # AI要約プロセッサー
 │       ├── target_exporter.py  # TARGET frontier JV 向けレースコメントCSV出力
+│       ├── horse_comments.py   # 極ウマ 短評・関係者談話の取込と検索（horse_comments テーブル）
 │       ├── utils.py            # SSL 検証など共通ユーティリティ
 │       └── adapters/           # 取得アダプター群 (RSS, HTML, Playwright等)
 ├── tests/                      # テストコード
