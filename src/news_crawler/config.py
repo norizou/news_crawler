@@ -12,6 +12,21 @@ from news_crawler.models import SourceConfig
 # Load environment variables from .env file
 load_dotenv()
 
+# Gemini で使ってよいモデル（外部送信・従量課金のため明示的に限定する）。
+# gemini-2.5-flash-lite が廃止されたら gemini-3.5-flash-lite に差し替える予定。
+ALLOWED_GEMINI_MODELS = frozenset({"gemini-2.5-flash-lite"})
+
+
+def check_gemini_model(model: str | None) -> str | None:
+    """Reject Gemini models outside ALLOWED_GEMINI_MODELS (non-Gemini models pass through)."""
+    if model is None:
+        return model
+    bare = model.removeprefix("models/").removeprefix("gemini/")
+    if bare.startswith("gemini") and bare not in ALLOWED_GEMINI_MODELS:
+        allowed = ", ".join(sorted(ALLOWED_GEMINI_MODELS))
+        raise ValueError(f"Gemini model {model!r} is not allowed (allowed: {allowed})")
+    return model
+
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a professional translator and summarizer. "
@@ -43,6 +58,43 @@ class CrawlerConfig(BaseModel):
     output_dir: str = Field(default="output", description="Output directory for reports")
 
 
+class ModelPricing(BaseModel):
+    """Per-million-token prices (USD) used to record LLM cost."""
+
+    input_per_mtok: float = Field(description="USD per 1M input tokens")
+    output_per_mtok: float = Field(description="USD per 1M output tokens (incl. thinking)")
+    batch_discount: float = Field(
+        default=0.5, description="Multiplier applied to Batch API usage (0.5 = half price)"
+    )
+
+    def cost(self, input_tokens: int, output_tokens: int, *, batch: bool = False) -> float:
+        usd = (input_tokens * self.input_per_mtok + output_tokens * self.output_per_mtok) / 1e6
+        return usd * self.batch_discount if batch else usd
+
+
+class GeminiBatchConfig(BaseModel):
+    """Gemini Batch API settings for `enrich --batch` (calls Google directly, not LiteLLM)."""
+
+    base_url: str = Field(
+        default="https://generativelanguage.googleapis.com/v1beta",
+        description="Gemini API base URL",
+    )
+    api_key_env: str = Field(
+        default="GEMINI_API_KEY", description="Env var holding the Gemini API key"
+    )
+    model: str | None = Field(
+        default=None, description="Model ID for batch jobs (None = the endpoint's model)"
+    )
+    poll_interval: float = Field(
+        default=30.0, description="Seconds between status checks with --wait"
+    )
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: str | None) -> str | None:
+        return check_gemini_model(v)
+
+
 class AIEndpoint(BaseModel):
     """One OpenAI-compatible LLM endpoint that enrichment can use."""
 
@@ -59,6 +111,33 @@ class AIEndpoint(BaseModel):
         default=None,
         description="Override ai.reasoning_effort for this endpoint ('' = do not send)",
     )
+    pack_size: int | None = Field(
+        default=None,
+        description="Articles packed into one request (None/1 = one request per article)",
+    )
+    pack_max_tokens: int | None = Field(
+        default=None,
+        description="Max completion tokens for a packed request "
+        "(None = max_tokens x pack_size)",
+    )
+    batch_api: GeminiBatchConfig | None = Field(
+        default=None, description="Enables `enrich --batch` for this endpoint"
+    )
+    pricing: ModelPricing | None = Field(
+        default=None, description="Token prices for cost recording (None = tokens only)"
+    )
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: str) -> str:
+        return check_gemini_model(v)
+
+    @field_validator("pack_size")
+    @classmethod
+    def validate_pack_size(cls, v: int | None) -> int | None:
+        if v is not None and v <= 0:
+            raise ValueError("pack_size must be positive")
+        return v
 
 
 class AIConfig(BaseModel):
@@ -86,6 +165,17 @@ class AIConfig(BaseModel):
         description="OpenAI-compatible reasoning_effort sent in requests "
         "(e.g. 'none' disables thinking). None = do not send",
     )
+    pack_size: int = Field(
+        default=1,
+        description="Articles packed into one request (1 = one request per article)",
+    )
+    pack_max_tokens: int | None = Field(
+        default=None,
+        description="Max completion tokens for a packed request (None = max_tokens x pack_size)",
+    )
+    pricing: ModelPricing | None = Field(
+        default=None, description="Token prices of the active endpoint (set from endpoints)"
+    )
     endpoints: list[AIEndpoint] = Field(
         default_factory=list,
         description="Selectable LLM endpoints. Empty = single endpoint from proxy_url/model",
@@ -99,6 +189,12 @@ class AIConfig(BaseModel):
         default=DEFAULT_SYSTEM_PROMPT,
         description="System prompt for AI translation and summarization",
     )
+
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, v: str) -> str:
+        return check_gemini_model(v)
 
     @field_validator("system_prompt")
     @classmethod
@@ -145,6 +241,16 @@ class ReportConfig(BaseModel):
     output_assets_name: str = Field(default="svg", description="Name of assets directory")
     wordcloud_width: int = Field(default=800, description="Word cloud width")
     wordcloud_height: int = Field(default=400, description="Word cloud height")
+    wordcloud_mask_path: str = Field(
+        default="",
+        description=(
+            "Path to a silhouette image (dark shape on white) that words are packed into; "
+            "empty for a plain rectangle"
+        ),
+    )
+    usd_jpy_rate: float = Field(
+        default=150.0, description="JPY per USD for llm_cost_jpy in digest front matter"
+    )
     ai_keywords_path: str = Field(
         default="config/ai_keywords.yaml", description="Path to AI keywords filter file"
     )
@@ -163,6 +269,18 @@ class AppConfig(BaseModel):
     ai: AIConfig = Field(default_factory=AIConfig)
     report: ReportConfig = Field(default_factory=ReportConfig)
     sources: dict[str, SourceConfig] = Field(default_factory=dict)
+
+    def digest_excluded_sources(self) -> list[str]:
+        """Sources left out of the digest: disabled ones and crawl-only (``digest: false``)."""
+        return [k for k, s in self.sources.items() if not s.enabled or not s.digest]
+
+    def crawl_only_sources(self) -> list[str]:
+        """Enabled sources that are crawled but kept out of the digest."""
+        return [k for k, s in self.sources.items() if s.enabled and not s.digest]
+
+    def secondary_sources(self) -> set[str]:
+        """Sources that must not be the canonical copy in dedupe (all digest-excluded ones)."""
+        return set(self.digest_excluded_sources())
 
 
 def load_config(

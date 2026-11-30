@@ -85,6 +85,7 @@ sources:
     category: "sports_paper"
     fetch_method: "html"
     enabled: true
+    digest: false # クロールのみ（DB に貯めて topic/search で使う。digest には載せない）。2026-10-31 に一度無効化→2026-11-15 再開
     base_url: "https://keiba.sponichi.co.jp/"
     list_url: "https://keiba.sponichi.co.jp/"
     article_list_selector: "a[href^='/news/2']"
@@ -97,6 +98,7 @@ sources:
     category: "sports_paper"
     fetch_method: "html"
     enabled: true
+    digest: false # クロールのみ（同上）。2026-10-31 に一度無効化→2026-11-15 再開
     base_url: "https://www.sanspo.com/"
     list_url: "https://www.sanspo.com/race/keiba/"
     article_list_selector: "a[href^='/race/article/']"
@@ -108,7 +110,7 @@ sources:
     name: "競馬ラボ"
     category: "media"
     fetch_method: "html"
-    enabled: true
+    enabled: false # ソース絞り込みのため無効化（2026-10-31）
     base_url: "https://keibalab.jp/"
     list_url: "https://keibalab.jp/"
     # bbs.html（コメント欄）・backnumber.html・IDなしの "/topics/" は記事ではないため除外
@@ -124,7 +126,7 @@ sources:
     name: "東スポ競馬"
     category: "sports_paper"
     fetch_method: "playwright"
-    enabled: true
+    enabled: false # ソース絞り込みのため無効化（2026-10-31）
     base_url: "https://tospo-keiba.jp/"
     list_url: "https://tospo-keiba.jp/news"
     article_list_selector: "a[href*='/breaking_news/']"

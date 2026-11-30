@@ -635,3 +635,19 @@ def test_cli_enrich_no_update_digest_flag(cli_config_dir: Path, tmp_path: Path):
     assert "Updating weekly digests and wordcloud" not in res.output
     out_dir = tmp_path / "output"
     assert list(out_dir.glob("*/digest_*.md")) == []
+
+
+def test_weeks_to_ranges():
+    from news_crawler.cli import _weeks_to_ranges
+
+    assert _weeks_to_ranges(("2026-W44", "2026-45")) == [
+        ("2026-10-26T00:00:00", "2026-11-02T00:00:00"),
+        ("2026-11-02T00:00:00", "2026-11-09T00:00:00"),
+    ]
+
+
+def test_cli_enrich_invalid_week(cli_config_dir: Path):
+    res = CliRunner().invoke(
+        main, ["enrich", "--week", "bogus", "--config-dir", str(cli_config_dir)]
+    )
+    assert res.exit_code != 0

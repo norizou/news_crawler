@@ -15,6 +15,15 @@ from news_crawler.normalizer import (
     normalize_url,
 )
 
+# Batch job states after which a job's articles are no longer in flight.
+# A succeeded job stays open until its results are saved, then becomes COLLECTED.
+BATCH_FINAL_STATES = [
+    "JOB_STATE_FAILED",
+    "JOB_STATE_CANCELLED",
+    "JOB_STATE_EXPIRED",
+    "COLLECTED",
+]
+
 
 class Database:
     """SQLite Database wrapper with FTS5 support."""
@@ -136,6 +145,40 @@ class Database:
                     INSERT INTO article_fts(rowid, title, summary, content, category)
                     VALUES (new.id, new.title, new.summary, new.content, new.category);
                 END;
+
+                -- Gemini Batch API jobs submitted by `enrich --batch` and their articles
+                CREATE TABLE IF NOT EXISTS ai_batch_jobs (
+                    job_name TEXT PRIMARY KEY,
+                    model TEXT NOT NULL,
+                    prompt_version TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    created_at TIMESTAMP NOT NULL,
+                    finished_at TIMESTAMP,
+                    error TEXT
+                );
+
+                -- One row per LLM request (a request may cover a pack of articles)
+                CREATE TABLE IF NOT EXISTS ai_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TIMESTAMP NOT NULL,
+                    endpoint TEXT,
+                    model TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    job_name TEXT,
+                    request_key TEXT,
+                    article_ids TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL,
+                    output_tokens INTEGER NOT NULL,
+                    cost_usd REAL
+                );
+
+                CREATE TABLE IF NOT EXISTS ai_batch_items (
+                    job_name TEXT NOT NULL,
+                    article_id INTEGER NOT NULL,
+                    input_hash TEXT NOT NULL,
+                    pack_key TEXT NOT NULL,
+                    PRIMARY KEY (job_name, article_id)
+                );
                 """
             )
 
@@ -155,6 +198,9 @@ class Database:
             ("ai_prompt_version", "TEXT DEFAULT '1'"),
             ("ai_processed_at", "TIMESTAMP"),
             ("ai_error", "TEXT"),
+            ("ai_input_tokens", "INTEGER"),
+            ("ai_output_tokens", "INTEGER"),
+            ("ai_cost_usd", "REAL"),
         ]
 
         existing_columns = {
@@ -614,15 +660,33 @@ class Database:
         limit: int = 50,
         retry_failed: bool = False,
         prompt_version: str | None = None,
+        exclude_in_flight: bool = True,
+        date_ranges: list[tuple[str, str]] | None = None,
+        exclude_source_keys: list[str] | None = None,
     ) -> list[Article]:
         """Get articles needing AI enrichment within the last N days.
 
         ``prompt_version`` additionally selects already-completed articles that
         were enriched under a different prompt version, so bumping
         ``ai.prompt_version`` re-summarizes them with the new system prompt.
+        ``exclude_in_flight`` leaves out articles waiting in an unfinished
+        batch job, so they are not sent twice.
         """
-        cutoff_iso = (datetime.now() - timedelta(days=days)).isoformat()
-        params: list[Any] = [cutoff_iso, cutoff_iso]
+        if date_ranges:
+            # Explicit [start, end) ranges (e.g. ISO weeks) replace the trailing window.
+            clauses = []
+            params: list[Any] = []
+            for start_iso, end_iso in date_ranges:
+                clauses.append(
+                    "(COALESCE(published_at, fetched_at) >= ?"
+                    " AND COALESCE(published_at, fetched_at) < ?)"
+                )
+                params.extend([start_iso, end_iso])
+            window_sql = "(" + " OR ".join(clauses) + ")"
+        else:
+            cutoff_iso = (datetime.now() - timedelta(days=days)).isoformat()
+            params = [cutoff_iso, cutoff_iso]
+            window_sql = "(published_at >= ? OR (published_at IS NULL AND fetched_at >= ?))"
 
         status_conditions = ["ai_status = 'pending'"]
         if retry_failed:
@@ -637,10 +701,22 @@ class Database:
 
         query = f"""
             SELECT * FROM articles
-            WHERE (published_at >= ? OR (published_at IS NULL AND fetched_at >= ?))
+            WHERE {window_sql}
             AND ({" OR ".join(status_conditions)})
             AND duplicate_of_id IS NULL
         """
+        if exclude_source_keys:
+            query += f" AND source_key NOT IN ({', '.join('?' * len(exclude_source_keys))})"
+            params.extend(exclude_source_keys)
+        if exclude_in_flight:
+            query += f"""
+            AND id NOT IN (
+                SELECT i.article_id FROM ai_batch_items i
+                JOIN ai_batch_jobs j ON j.job_name = i.job_name
+                WHERE j.state NOT IN ({", ".join("?" * len(BATCH_FINAL_STATES))})
+            )
+            """
+            params.extend(BATCH_FINAL_STATES)
 
         query += " ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT ?"
         params.append(limit)
@@ -705,8 +781,11 @@ class Database:
         model: str,
         prompt_version: str,
         input_hash: str,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cost_usd: float | None = None,
     ) -> None:
-        """Save AI enrichment result for an article."""
+        """Save AI enrichment result for an article (with its share of token usage)."""
         processed_iso = datetime.now().isoformat()
         with self.connection() as conn:
             conn.execute(
@@ -719,7 +798,10 @@ class Database:
                     ai_model = ?,
                     ai_prompt_version = ?,
                     ai_processed_at = ?,
-                    ai_error = NULL
+                    ai_error = NULL,
+                    ai_input_tokens = ?,
+                    ai_output_tokens = ?,
+                    ai_cost_usd = ?
                 WHERE id = ?
                 """,
                 (
@@ -729,9 +811,121 @@ class Database:
                     model,
                     prompt_version,
                     processed_iso,
+                    input_tokens,
+                    output_tokens,
+                    cost_usd,
                     article_id,
                 ),
             )
+
+    def record_ai_usage(
+        self,
+        *,
+        model: str,
+        mode: str,
+        article_ids: list[int],
+        input_tokens: int,
+        output_tokens: int,
+        cost_usd: float | None,
+        endpoint: str | None = None,
+        job_name: str | None = None,
+        request_key: str | None = None,
+    ) -> None:
+        """Record one LLM request's exact token usage and cost."""
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_usage (created_at, endpoint, model, mode, job_name, request_key,
+                                      article_ids, input_tokens, output_tokens, cost_usd)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    datetime.now().isoformat(),
+                    endpoint,
+                    model,
+                    mode,
+                    job_name,
+                    request_key,
+                    json.dumps(article_ids),
+                    input_tokens,
+                    output_tokens,
+                    cost_usd,
+                ),
+            )
+
+    def create_batch_job(
+        self,
+        job_name: str,
+        model: str,
+        prompt_version: str,
+        state: str,
+        items: list[tuple[int, str, str]],
+    ) -> None:
+        """Record a submitted batch job and its (article_id, input_hash, pack_key) items."""
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_batch_jobs (job_name, model, prompt_version, state, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (job_name, model, prompt_version, state, datetime.now().isoformat()),
+            )
+            conn.executemany(
+                """
+                INSERT INTO ai_batch_items (job_name, article_id, input_hash, pack_key)
+                VALUES (?, ?, ?, ?)
+                """,
+                [(job_name, aid, h, key) for aid, h, key in items],
+            )
+
+    def list_open_batch_jobs(self) -> list[dict[str, Any]]:
+        """Batch jobs not yet in a final state, oldest first."""
+        with self.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM ai_batch_jobs
+                WHERE state NOT IN ({", ".join("?" * len(BATCH_FINAL_STATES))})
+                ORDER BY created_at
+                """,
+                BATCH_FINAL_STATES,
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_batch_items(self, job_name: str) -> list[dict[str, Any]]:
+        """Items (article_id, input_hash, pack_key) of one batch job."""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ai_batch_items WHERE job_name = ? ORDER BY pack_key, article_id",
+                (job_name,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_batch_job_state(
+        self, job_name: str, state: str, error: str | None = None
+    ) -> None:
+        """Update a job's state; final states also stamp finished_at."""
+        finished = datetime.now().isoformat() if state in BATCH_FINAL_STATES else None
+        with self.connection() as conn:
+            conn.execute(
+                """
+                UPDATE ai_batch_jobs
+                SET state = ?, error = COALESCE(?, error),
+                    finished_at = COALESCE(?, finished_at)
+                WHERE job_name = ?
+                """,
+                (state, error, finished, job_name),
+            )
+
+    def get_articles_by_ids(self, article_ids: list[int]) -> dict[int, Article]:
+        """Current articles by id (used to detect content changed since submission)."""
+        if not article_ids:
+            return {}
+        with self.connection() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM articles WHERE id IN ({', '.join('?' * len(article_ids))})",
+                article_ids,
+            ).fetchall()
+            return {row["id"]: self._row_to_article(row) for row in rows}
 
     def save_ai_failure(self, article_id: int, error_message: str) -> None:
         """Save AI enrichment failure for an article."""
@@ -885,6 +1079,9 @@ class Database:
             ),
             ai_processed_at=ai_processed_at,
             ai_error=row["ai_error"] if "ai_error" in keys else None,
+            ai_input_tokens=row["ai_input_tokens"] if "ai_input_tokens" in keys else None,
+            ai_output_tokens=row["ai_output_tokens"] if "ai_output_tokens" in keys else None,
+            ai_cost_usd=row["ai_cost_usd"] if "ai_cost_usd" in keys else None,
             duplicate_of_id=(
                 row["duplicate_of_id"] if "duplicate_of_id" in keys else None
             ),
@@ -931,6 +1128,39 @@ class Database:
         with self.connection() as conn:
             cur = conn.execute(query, params)
             rows = cur.fetchall()
+            return [self._row_to_article(row) for row in rows]
+
+    def find_articles_by_keywords(
+        self,
+        keywords: list[str],
+        *,
+        in_content: bool = False,
+        exclude_duplicates: bool = True,
+    ) -> list[Article]:
+        """Articles whose title/summary (original or Japanese) contain any keyword.
+
+        Plain substring match (LIKE) instead of FTS: exhaustive and independent of the
+        trigram minimum length, which matters for collecting every mention of a topic.
+        """
+        terms = [k for k in (kw.strip() for kw in keywords) if k]
+        if not terms:
+            return []
+        fields = ["title", "summary", "title_ja", "summary_ja"]
+        if in_content:
+            fields.append("content")
+        clauses: list[str] = []
+        params: list[Any] = []
+        for term in terms:
+            escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            for field in fields:
+                clauses.append(f"{field} LIKE ? ESCAPE '\\'")
+                params.append(f"%{escaped}%")
+        query = f"SELECT * FROM articles WHERE ({' OR '.join(clauses)})"
+        if exclude_duplicates:
+            query += " AND duplicate_of_id IS NULL"
+        query += " ORDER BY COALESCE(published_at, fetched_at), id"
+        with self.connection() as conn:
+            rows = conn.execute(query, params).fetchall()
             return [self._row_to_article(row) for row in rows]
 
     def reset_duplicates_in_range(self, start_at: datetime, end_at: datetime) -> int:

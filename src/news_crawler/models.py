@@ -39,6 +39,12 @@ class SourceConfig(BaseModel):
     category: str = Field(default="general", description="Category (official, media, oss, etc.)")
     fetch_method: FetchMethod = Field(default=FetchMethod.RSS, description="Fetch method")
     enabled: bool = Field(default=True, description="Whether the source is active")
+    digest: bool = Field(
+        default=True,
+        description="Show this source in the weekly digest. False = crawl-only: stored in "
+        "the DB for topic/search/export-comments, but left out of the digest, its "
+        "wordcloud and default enrich, and never chosen as the canonical copy by dedupe.",
+    )
     base_url: str = Field(description="Base URL of the website")
     feed_url: str | None = Field(default=None, description="RSS/Atom feed URL")
     list_url: str | None = Field(
@@ -100,6 +106,15 @@ class Article(BaseModel):
     ai_model: str = Field(default="", description="AI model used for processing")
     ai_prompt_version: str = Field(default="1", description="Prompt version used")
     ai_processed_at: datetime | None = Field(default=None, description="AI processing timestamp")
+    ai_input_tokens: int | None = Field(
+        default=None, description="Input tokens attributed to this article (None = not measured)"
+    )
+    ai_output_tokens: int | None = Field(
+        default=None, description="Output tokens attributed to this article"
+    )
+    ai_cost_usd: float | None = Field(
+        default=None, description="LLM cost attributed to this article in USD (None = no pricing)"
+    )
     ai_error: str | None = Field(default=None, description="AI processing error message")
     duplicate_of_id: int | None = Field(
         default=None, description="ID of the canonical article this duplicates, if any"

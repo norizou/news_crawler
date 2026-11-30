@@ -10,8 +10,12 @@ report:
   visualize: true
   japanese_font_path: ""
   output_assets_name: "svg"
-  wordcloud_width: 800
-  wordcloud_height: 400
+  wordcloud_width: 1280
+  wordcloud_height: 720
+  # 単語を詰める型（白地に黒のシルエット）。空にすると長方形に戻る。
+  # 同梱の型は「馬」を 16:9 に引き伸ばしたもの。作り直しは scripts/make_wordcloud_mask.py --aspect 16:9
+  wordcloud_mask_path: "config/wordcloud_mask_keiba.png"
+  usd_jpy_rate: 150   # digest の llm_cost_jpy 換算レート（円/USD）
   ai_keywords_path: "config/keiba_keywords.yaml"
   sudachi_config_path: "config/sudachi.json"
   crowns_path: "config/keiba_crowns.csv"
@@ -43,6 +47,16 @@ ai:
       api_key_env: LITELLM_API_KEY   # .env に LITELLM_API_KEY=... を書く（値は open-webui-stack/litellm.env の LITELLM_MASTER_KEY。.env は gitignore 済み）
       max_tokens: 1000
       reasoning_effort: ""        # gemini は reasoning_effort を送らない（外部API側の受理値が異なるため無効化）
+      pack_size: 10               # 10記事を1リクエストにまとめる（システムプロンプトの重複送信を減らしてコスト削減）。出力上限は max_tokens×件数
+      batch_api:                  # enrich --llm gemini --batch で使う Gemini Batch API（単価50%引き・非同期）。LiteLLM を通さず Google に直接送る
+        base_url: "https://generativelanguage.googleapis.com/v1beta"
+        model: "gemini-2.5-flash-lite"
+        api_key_env: GEMINI_API_KEY   # .env に GEMINI_API_KEY=...（値は open-webui-stack/litellm.env の GEMINI_API_KEY と同じ）
+        poll_interval: 30
+      pricing:                    # 料金記録用の単価（USD / 100万トークン）。LiteLLM の単価表 2026/10 時点。Batch は batch_discount 倍
+        input_per_mtok: 0.10
+        output_per_mtok: 0.40
+        batch_discount: 0.5
   # 下2行は endpoints 未使用時の単一エンドポイント設定（後方互換）
   proxy_url: "http://localhost:1234/v1"
   model: "google/gemma-4-e4b"

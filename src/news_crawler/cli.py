@@ -1,10 +1,11 @@
 """Command-line interface for AI Scraper."""
 
 import asyncio
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import click
+import httpx
 from rich.console import Console
 from rich.table import Table
 
@@ -32,7 +33,39 @@ def main() -> None:
     """News Scraping System CLI."""
 
 
-def _refresh_weekly_digests(app_config: AppConfig, *, days: int | None = None) -> None:
+def _parse_iso_week(value: str) -> date:
+    """'2026-W44' / '2026W44' / '2026-44' -> Monday of that ISO week."""
+    import re
+
+    m = re.fullmatch(r"(\d{4})-?W?(\d{1,2})", value.strip(), flags=re.IGNORECASE)
+    if not m:
+        raise click.BadParameter(f"invalid ISO week {value!r} (expected e.g. 2026-W44)")
+    try:
+        return date.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
+    except ValueError as e:
+        raise click.BadParameter(f"invalid ISO week {value!r}: {e}") from e
+
+
+def _weeks_to_ranges(weeks: tuple[str, ...]) -> list[tuple[str, str]]:
+    """ISO weeks -> [start, end) ISO timestamp ranges (Monday 00:00 to next Monday 00:00)."""
+    ranges = []
+    for w in weeks:
+        monday = _parse_iso_week(w)
+        ranges.append(
+            (
+                datetime.combine(monday, datetime.min.time()).isoformat(),
+                datetime.combine(monday + timedelta(days=7), datetime.min.time()).isoformat(),
+            )
+        )
+    return ranges
+
+
+def _refresh_weekly_digests(
+    app_config: AppConfig,
+    *,
+    days: int | None = None,
+    date_range: tuple[str, str] | None = None,
+) -> None:
     """Rewrite affected weekly digests (incl. wordcloud SVGs) after data changes.
 
     With ``days=None`` the update window is anchored to the latest article's
@@ -42,9 +75,12 @@ def _refresh_weekly_digests(app_config: AppConfig, *, days: int | None = None) -
     """
     db = Database(app_config.crawler.database_path)
     try:
-        disabled = [k for k, src in app_config.sources.items() if not src.enabled]
+        disabled = app_config.digest_excluded_sources()
         start_d = end_d = None
-        if days is None:
+        if date_range is not None:
+            start_d, end_d = date_range
+            days = None
+        elif days is None:
             latest_date = get_latest_valid_article_date(
                 db, exclude_source_keys=disabled or None
             )
@@ -64,6 +100,115 @@ def _refresh_weekly_digests(app_config: AppConfig, *, days: int | None = None) -
             console.print(f"  [green]Updated:[/green] {path} ({n} articles)")
     except Exception as e:
         console.print(f"[yellow]Warning: Failed to update digest/wordcloud:[/yellow] {e}")
+
+
+def _submit_batch(
+    processor: AIProcessor,
+    app_config: AppConfig,
+    db: Database,
+    days: int,
+    limit: int,
+    retry_failed: bool,
+    wait: bool,
+    update_digest: bool,
+    date_ranges: list[tuple[str, str]] | None = None,
+    digest_range: tuple[str, str] | None = None,
+) -> None:
+    """`enrich --batch`: submit one Gemini batch job, optionally waiting for it."""
+    try:
+        sub = asyncio.run(
+            processor.submit_batch(
+                days=days, limit=limit, retry_failed=retry_failed, date_ranges=date_ranges
+            )
+        )
+    except (ValueError, httpx.HTTPError) as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+
+    if sub["job_name"] is None:
+        console.print("[dim]No eligible articles to submit.[/dim]")
+        return
+    console.print(
+        f"Submitted batch job [cyan]{sub['job_name']}[/cyan] ({processor.config.model}): "
+        f"{sub['articles']} articles in {sub['requests']} requests"
+    )
+    if not wait:
+        console.print("Collect results later with: [bold]news-crawler enrich-collect[/bold]")
+        return
+    _collect_batches(
+        processor, app_config, days, wait=True, update_digest=update_digest,
+        digest_range=digest_range,
+    )
+
+
+def _collect_batches(
+    processor: AIProcessor,
+    app_config: AppConfig,
+    days: int,
+    *,
+    wait: bool,
+    update_digest: bool,
+    digest_range: tuple[str, str] | None = None,
+) -> None:
+    try:
+        stats = asyncio.run(processor.collect_batches(wait=wait))
+    except (ValueError, httpx.HTTPError) as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+
+    console.print("\n[bold]Batch Collect Summary:[/bold]")
+    console.print(f"  Jobs collected: {stats['collected']}")
+    console.print(f"  Jobs closed without results: {stats['closed']}")
+    console.print(f"  Jobs still running: {stats['open']}")
+    console.print(f"  Success: [green]{stats['success']}[/green]")
+    console.print(f"  Failed: [red]{stats['failed']}[/red]")
+    console.print(f"  Skipped (changed since submit): {stats['skipped']}")
+
+    if update_digest and stats["success"] > 0:
+        console.print("[cyan]Updating weekly digests and wordcloud...[/cyan]")
+        _refresh_weekly_digests(app_config, days=days, date_range=digest_range)
+
+
+@main.command("enrich-collect")
+@click.option(
+    "--llm",
+    type=str,
+    default="gemini",
+    help="Endpoint whose batch_api settings to use (default: gemini).",
+)
+@click.option(
+    "--wait",
+    is_flag=True,
+    default=False,
+    help="Poll until every open batch job has finished.",
+)
+@click.option(
+    "--days",
+    "-d",
+    type=int,
+    default=7,
+    help="Window for the digest update after collecting (default: 7).",
+)
+@click.option(
+    "--update-digest/--no-update-digest",
+    default=True,
+    help="Update affected weeks' digests and wordcloud after collecting (default: True).",
+)
+@click.option(
+    "--config-dir",
+    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
+    default="config",
+    help="Path to configuration directory.",
+)
+def enrich_collect(
+    llm: str, wait: bool, days: int, update_digest: bool, config_dir: Path
+) -> None:
+    """Check Gemini batch jobs from `enrich --batch` and save finished results."""
+    app_config = load_config(config_dir)
+    db = Database(app_config.crawler.database_path)
+    processor = AIProcessor(app_config.ai, db)
+    processor.only_endpoint = llm
+    _collect_batches(processor, app_config, days, wait=wait, update_digest=update_digest)
 
 
 @main.command()
@@ -280,7 +425,7 @@ def report(
 
     # Sources disabled in config (e.g. Google News aggregators) are excluded from
     # reports by default too, since old crawled articles remain in the database.
-    disabled_source_keys = [key for key, src in app_config.sources.items() if not src.enabled]
+    disabled_source_keys = app_config.digest_excluded_sources()
     combined_exclude_source_keys = sorted(set(exclude_source_keys) | set(disabled_source_keys))
 
     try:
@@ -314,6 +459,12 @@ def report(
     help="Number of days to include in enrichment (default: 7).",
 )
 @click.option(
+    "--week",
+    "weeks",
+    multiple=True,
+    help="Enrich only this ISO week (e.g. 2026-W44). Repeatable. Overrides --days.",
+)
+@click.option(
     "--limit",
     "-l",
     type=int,
@@ -333,11 +484,29 @@ def report(
     help="Use only this endpoint from ai.endpoints (e.g. gemini). Default: ai.endpoint_order.",
 )
 @click.option(
+    "--batch/--no-batch",
+    default=None,
+    help="Submit to the Gemini Batch API (half price, async) instead of calling the LLM now. "
+    "Default: on when --llm gemini, off otherwise. Collect results with enrich-collect.",
+)
+@click.option(
+    "--wait",
+    is_flag=True,
+    default=False,
+    help="With --batch: poll until the job finishes and save results right away.",
+)
+@click.option(
     "--sources-file",
     "-f",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help="Path to custom sources configuration YAML file.",
+)
+@click.option(
+    "--include-crawl-only/--exclude-crawl-only",
+    default=True,
+    help="Summarize crawl-only sources (digest: false) too (default: True). "
+    "Use --exclude-crawl-only to skip them.",
 )
 @click.option(
     "--update-digest/--no-update-digest",
@@ -352,14 +521,25 @@ def report(
 )
 def enrich(
     days: int,
+    weeks: tuple[str, ...],
     limit: int | None,
     retry_failed: bool,
     llm: str | None,
+    batch: bool | None,
+    wait: bool,
     sources_file: Path | None,
+    include_crawl_only: bool,
     update_digest: bool,
     config_dir: Path,
 ) -> None:
     """Enrich articles with AI-generated Japanese title and summary."""
+    # Validate --week first so a typo fails fast regardless of config.
+    date_ranges = _weeks_to_ranges(weeks) if weeks else None
+    digest_range = None
+    if weeks:
+        mondays = sorted(_parse_iso_week(w) for w in weeks)
+        digest_range = (mondays[0].isoformat(), (mondays[-1] + timedelta(days=6)).isoformat())
+
     app_config = load_config(config_dir, sources_file=sources_file)
 
     if not app_config.ai.enabled:
@@ -369,16 +549,35 @@ def enrich(
     if limit is None:
         limit = app_config.ai.max_articles_per_run
 
+    if batch is None:
+        # `--llm gemini` means the Gemini Batch API unless --no-batch is given.
+        batch = llm == "gemini"
+
     db = Database(app_config.crawler.database_path)
     processor = AIProcessor(app_config.ai, db)
     processor.only_endpoint = llm
+    if not include_crawl_only:
+        processor.exclude_source_keys = app_config.crawl_only_sources()
 
-    console.print(f"Starting AI enrichment for articles from last {days} days...")
+    if wait and not batch:
+        console.print("[red]--wait is only valid with --batch[/red]")
+        raise SystemExit(1)
+    if batch:
+        _submit_batch(
+            processor, app_config, db, days, limit, retry_failed, wait, update_digest,
+            date_ranges=date_ranges, digest_range=digest_range,
+        )
+        return
+
+    scope = ", ".join(weeks) if weeks else f"last {days} days"
+    console.print(f"Starting AI enrichment for articles from {scope}...")
     console.print(f"Max articles: {limit}, Retry failed: {retry_failed}")
 
     try:
         stats = asyncio.run(
-            processor.enrich_articles(days=days, limit=limit, retry_failed=retry_failed)
+            processor.enrich_articles(
+                days=days, limit=limit, retry_failed=retry_failed, date_ranges=date_ranges
+            )
         )
     except (RuntimeError, ValueError) as e:
         console.print(f"[red]{e}[/red]")
@@ -409,7 +608,7 @@ def enrich(
 
     if update_digest and stats["success"] > 0:
         console.print("[cyan]Updating weekly digests and wordcloud...[/cyan]")
-        _refresh_weekly_digests(app_config, days=days)
+        _refresh_weekly_digests(app_config, days=days, date_range=digest_range)
 
 
 @main.command()
@@ -462,6 +661,68 @@ def search(query: str, category: str | None, limit: int, config_dir: Path) -> No
         if res.snippet:
             console.print(f"   Snippet: {res.snippet}")
         console.print()
+
+
+@main.command()
+@click.argument("keywords", nargs=-1, required=True)
+@click.option("--since", type=click.DateTime(["%Y-%m-%d"]), default=None,
+              help="Start date (inclusive, YYYY-MM-DD).")
+@click.option("--until", type=click.DateTime(["%Y-%m-%d"]), default=None,
+              help="End date (inclusive, YYYY-MM-DD).")
+@click.option("--days", "-d", type=int, default=None,
+              help="Last N days (ignored when --since is given).")
+@click.option("--in-content", is_flag=True, default=False,
+              help="Also match the article body (noisier: result lists etc.).")
+@click.option("--include-duplicates", is_flag=True, default=False,
+              help="Keep articles marked as duplicates by dedupe.")
+@click.option("--out", "-o", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Write Markdown to this file instead of stdout.")
+@click.option(
+    "--config-dir",
+    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
+    default="config",
+    help="Path to configuration directory.",
+)
+def topic(
+    keywords: tuple[str, ...],
+    since: datetime | None,
+    until: datetime | None,
+    days: int | None,
+    in_content: bool,
+    include_duplicates: bool,
+    out: Path | None,
+    config_dir: Path,
+) -> None:
+    """Timeline of every article mentioning KEYWORDS (OR), oldest first, as Markdown."""
+    from news_crawler.topic import collapse_same_story, find_topic_articles, render_topic
+
+    app_config = load_config(config_dir)
+    db = Database(app_config.crawler.database_path)
+
+    start = since.date() if since else None
+    if start is None and days is not None:
+        start = date.today() - timedelta(days=days - 1)
+    end = until.date() if until else None
+
+    arts = find_topic_articles(
+        db, list(keywords), start=start, end=end,
+        in_content=in_content, include_duplicates=include_duplicates,
+    )
+    if not arts:
+        console.print(f"[yellow]No articles found for:[/yellow] {' / '.join(keywords)}")
+        return
+
+    items = collapse_same_story(arts)
+    names = {k: src.name for k, src in app_config.sources.items()}
+    md = render_topic(list(keywords), items, names, start=start, end=end)
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(md, encoding="utf-8")
+        console.print(
+            f"[green]Wrote {len(items)} stories ({len(arts)} articles) to[/green] {out}"
+        )
+    else:
+        click.echo(md, nl=False)
 
 
 @main.command()
@@ -546,7 +807,8 @@ def dedupe(
         return
 
     matches = run_dedupe(
-        db, start_at, end_at, dry_run=dry_run, min_title_len=min_title_len
+        db, start_at, end_at, dry_run=dry_run, min_title_len=min_title_len,
+        secondary_sources=app_config.secondary_sources(),
     )
 
     mode_text = "[yellow][DRY RUN][/yellow] " if dry_run else ""

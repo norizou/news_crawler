@@ -126,6 +126,8 @@ uv run news-crawler crawl --dry-run
 > `google_news_keiba` / `google_news_jra` は、同一の配信記事を Yahoo!ニュース・UMATOKU・各地方紙など数十のポータル名義で重複配信するため無効化しています（2026-09-18）。個別ニュースサイトの一次情報は `netkeiba` 等の他ソースで収集済みです。
 >
 > `sources.yaml` で `enabled: false` にしたソースは、`report` コマンドが既定で自動除外します（無効化前にDBへ蓄積済みの過去記事も対象）。手動で `--exclude-source` を指定する必要はありません。
+>
+> `enabled: true` のまま `digest: false` にすると**クロールのみ**のソースになります。DB には貯めて `topic`・`search`・`export-comments` で使いますが、ダイジェスト（とワードクラウド）には載せず、`enrich` は既定で要約します（2026/11/18〜。外したいときは `--exclude-crawl-only`）。`dedupe` はこのソースを正本に選びません（他のソースに同じ記事があれば、そちらを残します）。
 
 ---
 
@@ -183,6 +185,13 @@ uv run news-crawler report --period month --exclude-duplicates
 ```
 
 ワードクラウド（原文＋AI要約テキスト対象）は、まず SudachiPy による日本語の形態素解析を試み、結果が空の場合のみ英数字抽出にフォールバックします。日本語フォントは `_detect_japanese_font()` が代表的なインストールパスを自動探索し、見つからない場合は matplotlib が認識済みのフォント一覧から CJK 対応フォント（Hiragino・Noto Sans JP 等）を名前で検索します。特定のフォントを使いたい場合は `config/crawler.yaml` の `report.japanese_font_path` で明示指定できます。
+
+ワードクラウドは、型（マスク）画像を指定するとその形の内側に単語を詰めて描きます。競馬用の設定では漢字の「馬」の形（`config/wordcloud_mask_keiba.png`）を使い、単語の後ろに同じ形を薄く敷きます。
+
+- 指定は `config/crawler.yaml` の `report.wordcloud_mask_path` です。空にすると従来の長方形に戻ります。ファイルが見つからないときも、警告を出して長方形で描きます。
+- 型は白地に黒いシルエットの画像です（透過部分は外側として扱います）。縦横比を保ったまま `report.wordcloud_width`×`report.wordcloud_height` のキャンバスに収め、中央に置きます。
+- 最大の文字サイズはキャンバスの高さで決まります（高さ720pxで50px）。頻度上位の語の長さに左右されないので、週ごとに文字の大きさがぶれません。大きい単語を置いたあと、4文字以下の単語を小さいサイズで繰り返し流し込んで隙間を埋めます。
+- 別の絵に差し替えるときは、同じ形式の PNG を用意してパスを書き換えます。同梱の型は Noto Sans JP（SIL Open Font License 1.1）のいちばん太い「馬」から `scripts/make_wordcloud_mask.py --aspect 16:9` で作ったものです。16:9（1280×720）のキャンバスいっぱいに広がるよう、字を横に引き伸ばしています。画が細い字形だと単語が入らないので、太い字形を使います。
 
 ---
 
@@ -272,6 +281,18 @@ uv run news-crawler search "武豊"
 uv run news-crawler search "重賞" --category official
 ```
 
+### キーワード別の時系列まとめ（`topic`）
+
+馬名・騎手名などを含む記事を**全件**集めて、古い順の時系列 Markdown にします（上限なし）。
+タイトルと要約（原文・AI 日本語版）の部分一致で、複数の語は OR 条件です。
+見出しが同じ記事は媒体が違っても1件にまとめます。
+
+```bash
+uv run news-crawler topic ジュウリョクピエロ ピエちゃん --since 2026-09-01   # 標準出力へ
+uv run news-crawler topic 今村聖奈 --days 30 --out topics/今村聖奈.md       # ファイルへ
+uv run news-crawler topic 武豊 --in-content --include-duplicates          # 本文・重複記事も対象
+```
+
 ---
 
 ### AI要約・翻訳（`enrich`）
@@ -285,11 +306,21 @@ uv run news-crawler enrich --days 7 --limit 50
 # 失敗した記事の再試行
 uv run news-crawler enrich --days 7 --retry-failed
 
-# 使うLLMを1つに固定（フォールバックしない）
-uv run news-crawler enrich --llm gemini
+# 使うLLMを1つに固定（フォールバックしない）。gemini は既定で Batch API に投入（下記）
+uv run news-crawler enrich --llm gemini --no-batch   # Batch にせず即時実行（LiteLLM 経由）
+
+# 週を指定して要約（ISO週。複数指定可。--days より優先。ダイジェスト更新も指定週のみ）
+uv run news-crawler enrich --llm gemini --week 2026-W45
+uv run news-crawler enrich --llm gemini --week 2026-W44 --week 2026-W45
 
 # ダイジェスト・ワードクラウドの自動更新をスキップ
 uv run news-crawler enrich --no-update-digest
+
+# Gemini Batch API に投入（単価50%引き・非同期）。--llm gemini なら --batch は既定でオン
+uv run news-crawler enrich --llm gemini
+uv run news-crawler enrich-collect          # 終わったジョブだけ回収（未完了はそのまま）
+uv run news-crawler enrich-collect --wait   # 全ジョブ完了まで待って回収
+uv run news-crawler enrich --llm gemini --wait   # 投入して完了まで待つ
 ```
 
 > **ダイジェスト連動の自動更新**: 1件以上の要約が成功すると、`--days` の範囲を含む各週の週次ダイジェスト＋ワードクラウドSVGが自動で再生成されます。ワードクラウドは原文＋AI要約テキストを入力とするため、要約の増加がそのまま反映されます。
@@ -303,6 +334,9 @@ uv run news-crawler enrich --no-update-digest
 | 明示指定 | `gemini` | `localhost:4000`（LiteLLM プロキシ経由で Gemini API） | `gemini-2.5-flash-lite` |
 
 - `gemini` は既定の順序に入れていません（記事本文が外部に送られ、従量課金のため）。`--llm gemini` で明示したときだけ使います。**この環境の正規経路は LiteLLM プロキシ（`localhost:4000`、open-webui-stack）経由**で、本物の `GEMINI_API_KEY` は LiteLLM 側（`open-webui-stack/litellm.env`）が保持します。news_crawler 側は `.env` に `LITELLM_API_KEY=...`（LiteLLM のマスター/仮想キー）を書くだけで使えます（`.env` は Git 管理外）。
+- **複数記事のパック（`pack_size`）**: エンドポイントに `pack_size: N` を書くと、N 件の記事を `### id=<記事ID>` 見出し付きで1リクエストにまとめ、`{"articles": [{id, title_ja, summary_ja}, ...]}` を JSON スキーマで返させます。システムプロンプトを記事ごとに送らずに済むので入力トークンが減ります（`gemini` は `pack_size: 10`）。出力上限は `max_tokens × 件数`（`pack_max_tokens` で上書き可）。応答に無い記事・形式不正の記事だけが failed になり、`--retry-failed` で再処理できます。`pack_size` の無いエンドポイント（ローカル LM Studio）は従来どおり1件1リクエストです。
+- **Gemini Batch API（`--batch`）**: `batch_api` を持つエンドポイント（`gemini`）だけで使えます。LiteLLM は Gemini の Batch を中継できないため、**Google に直接**送ります（`.env` に `GEMINI_API_KEY=...` が必要。値は `open-webui-stack/litellm.env` と同じ）。各リクエストに `pack_size` 件を詰めるので、パックと Batch 半額の両方が効きます。結果は数分〜最大24時間後に返るため「投入（`enrich --batch`）→回収（`enrich-collect`）」の2段で使います。投入中の記事は `ai_batch_jobs` / `ai_batch_items` テーブルで管理し、通常の `enrich` や次の投入から除外されます（二重送信防止）。失敗・期限切れのジョブは閉じられ、記事は次回の対象に戻ります。投入後に本文が更新された記事は回収時にスキップされます。
+- **トークン使用量と料金の記録**: 同期（LiteLLM の `usage`）・Batch（`usageMetadata`、思考トークンは出力に含める）の両方で、リクエストごとの実トークン数を `ai_usage` テーブルに記録し、記事ごとの按分値（入力＝本文長、出力＝生成長に比例。合計はリクエストの実数と一致）を `articles.ai_input_tokens` / `ai_output_tokens` / `ai_cost_usd` に保存します。料金はエンドポイントの `pricing`（USD／100万トークン、Batch は `batch_discount` 倍）で計算し、`pricing` の無いローカル LLM はトークン数だけ記録します。週次ダイジェストの YAML プロパティには `llm_usage_articles`（計測済み記事数）・`llm_input_tokens`・`llm_output_tokens`・`llm_cost_usd`・`llm_cost_jpy`（`report.usd_jpy_rate` で換算）と、モデル別内訳 `llm_usage` が入ります（計測済み記事が無い週は出力しません）。
 - `endpoints` を空にすると、従来どおり `ai.proxy_url` / `ai.model`（環境変数 `AIA_PROXY_URL` / `AIA_MODEL` で上書き可）の単一エンドポイントで動きます。
 - **思考（reasoning）モデルでは `ai.max_tokens` を大きくします**。gemma-4 は思考トークンも `max_tokens` を消費し、上限が小さいと返答が空になって全件失敗します（既定 500 → `crawler.yaml` では 3000）。エンドポイントごとに `max_tokens` で上書きできます。
 - **プロンプトを変えたら `ai.prompt_version` を上げます**（例: `"1"` → `"2"`）。次回の `enrich` で、旧バージョンで処理済みの記事も再要約の対象になります（公開日の新しい順に `--limit` 件ずつ）。上げなければ処理済み記事は再処理されません。

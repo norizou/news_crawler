@@ -49,13 +49,19 @@ def _article_sort_key(article: Article) -> tuple[datetime, int]:
 def find_duplicate_matches(
     articles: list[Article],
     min_title_len: int = DEFAULT_MIN_TITLE_LEN,
+    secondary_sources: set[str] | None = None,
 ) -> list[DuplicateMatch]:
     """Group articles by normalized title and pick a canonical per cross-source cluster.
 
     Only clusters spanning at least two distinct ``source_key`` values are
     considered (same-source duplicates are already handled by URL/content-hash
     dedup in ``Database.upsert_article``).
+
+    Articles from ``secondary_sources`` (crawl-only, kept out of the digest) are
+    picked as canonical only when no other source carries the story; otherwise the
+    digest, which hides those sources, would lose the story entirely.
     """
+    secondary = secondary_sources or set()
     groups: dict[str, list[Article]] = defaultdict(list)
     for article in articles:
         norm_title = normalize_title_for_dedupe(article.title)
@@ -66,7 +72,9 @@ def find_duplicate_matches(
     for group in groups.values():
         if len({a.source_key for a in group}) < 2:
             continue
-        ordered = sorted(group, key=_article_sort_key)
+        ordered = sorted(
+            group, key=lambda a: (a.source_key in secondary, *_article_sort_key(a))
+        )
         canonical, *duplicates = ordered
         for duplicate in duplicates:
             matches.append(
@@ -85,6 +93,7 @@ def run_dedupe(
     end_at: datetime,
     dry_run: bool = True,
     min_title_len: int = DEFAULT_MIN_TITLE_LEN,
+    secondary_sources: set[str] | None = None,
 ) -> list[DuplicateMatch]:
     """Detect and (unless dry_run) persist cross-source duplicate clusters.
 
@@ -93,7 +102,9 @@ def run_dedupe(
     date extraction) without accumulating stale state.
     """
     articles = db.get_articles_in_range(start_at, end_at)
-    matches = find_duplicate_matches(articles, min_title_len=min_title_len)
+    matches = find_duplicate_matches(
+        articles, min_title_len=min_title_len, secondary_sources=secondary_sources
+    )
 
     if not dry_run:
         db.reset_duplicates_in_range(start_at, end_at)
