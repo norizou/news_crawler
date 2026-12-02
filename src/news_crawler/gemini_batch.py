@@ -76,7 +76,8 @@ def parse_status(data: dict[str, Any]) -> BatchStatus:
     wrapped in an Operation (``.metadata.state``, ``.response.inlinedResponses``),
     and the results list both flat and nested one level deeper, so accept all.
     """
-    meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    raw_meta = data.get("metadata")
+    meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
     state = data.get("state") or meta.get("state") or STATE_UNKNOWN
     # The live API reports BATCH_STATE_*; the guide (and our DB) use JOB_STATE_*.
     if state.startswith("BATCH_STATE_"):
@@ -107,23 +108,27 @@ def _parse_result(item: dict[str, Any]) -> BatchResult:
         return BatchResult(key=key, error=str(err.get("message", err)))
     response = item.get("response") or {}
     usage = response.get("usageMetadata") or {}
-    tokens: dict[str, int | None] = {"input_tokens": None, "output_tokens": None}
+    input_tokens: int | None = None
+    output_tokens: int | None = None
     if usage:
+        input_tokens = int(usage.get("promptTokenCount") or 0)
         # Thinking tokens are billed as output
-        tokens = {
-            "input_tokens": int(usage.get("promptTokenCount") or 0),
-            "output_tokens": int(usage.get("candidatesTokenCount") or 0)
-            + int(usage.get("thoughtsTokenCount") or 0),
-        }
+        output_tokens = int(usage.get("candidatesTokenCount") or 0) + int(
+            usage.get("thoughtsTokenCount") or 0
+        )
+    result = BatchResult(key=key, input_tokens=input_tokens, output_tokens=output_tokens)
     candidates = response.get("candidates") or []
     if not candidates:
-        return BatchResult(key=key, error="No candidates in response", **tokens)
+        result.error = "No candidates in response"
+        return result
     parts = (candidates[0].get("content") or {}).get("parts") or []
     text = "".join(p.get("text", "") for p in parts)
     if not text:
         reason = candidates[0].get("finishReason", "empty")
-        return BatchResult(key=key, error=f"Empty response ({reason})", **tokens)
-    return BatchResult(key=key, text=text, **tokens)
+        result.error = f"Empty response ({reason})"
+        return result
+    result.text = text
+    return result
 
 
 class GeminiBatchClient:

@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from typing import overload
 
 import yaml
 from dotenv import load_dotenv
@@ -17,6 +18,12 @@ load_dotenv()
 ALLOWED_GEMINI_MODELS = frozenset({"gemini-2.5-flash-lite"})
 
 
+@overload
+def check_gemini_model(model: str) -> str: ...
+@overload
+def check_gemini_model(model: None) -> None: ...
+@overload
+def check_gemini_model(model: str | None) -> str | None: ...
 def check_gemini_model(model: str | None) -> str | None:
     """Reject Gemini models outside ALLOWED_GEMINI_MODELS (non-Gemini models pass through)."""
     if model is None:
