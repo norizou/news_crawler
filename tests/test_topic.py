@@ -171,3 +171,79 @@ def test_cli_topic_writes_file(tmp_path: Path):
     res = runner.invoke(main, ["topic", "存在しない馬", "--config-dir", str(cfg_dir)])
     assert res.exit_code == 0
     assert "No articles" in res.output
+
+
+def test_match_all_requires_every_keyword(tmp_path: Path):
+    db = _db(tmp_path)
+    db.upsert_article(_art(1, title="鳴尾記念の展望"))
+    db.upsert_article(_art(2, title="デビットバローズ調教"))
+    db.upsert_article(_art(3, title="鳴尾記念にデビットバローズ"))
+
+    arts = find_topic_articles(db, ["鳴尾記念", "デビットバローズ"], match_all=True)
+    assert _ids(arts) == ["3"]
+
+
+def test_match_all_terms_may_match_in_different_fields(tmp_path: Path):
+    db = _db(tmp_path)
+    db.upsert_article(_art(1, title="鳴尾記念の展望", content="デビットバローズが出走"))
+
+    assert find_topic_articles(db, ["鳴尾記念", "デビットバローズ"], match_all=True) == []
+    arts = find_topic_articles(
+        db, ["鳴尾記念", "デビットバローズ"], match_all=True, in_content=True
+    )
+    assert _ids(arts) == ["1"]
+
+
+def test_render_topic_match_all_front_matter_and_title():
+    a = _art(1, title="鳴尾記念にデビットバローズ", summary="要約")
+    items = collapse_same_story([a])
+    out = render_topic(
+        ["鳴尾記念", "デビットバローズ"], items, {"netkeiba": "netkeiba"},
+        generated_at=datetime(2026, 12, 5, 20, 0), match_all=True,
+    )
+    assert "match: all" in out
+    assert "ニュースまとめ: 鳴尾記念 × デビットバローズ" in out
+
+    out_any = render_topic(
+        ["鳴尾記念", "デビットバローズ"], items, {"netkeiba": "netkeiba"},
+        generated_at=datetime(2026, 12, 5, 20, 0),
+    )
+    assert "match: any" in out_any
+    assert "ニュースまとめ: 鳴尾記念 / デビットバローズ" in out_any
+
+
+def test_cli_topic_match_all(tmp_path: Path):
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    (cfg_dir / "crawler.yaml").write_text(
+        f'crawler:\n  database_path: "{tmp_path / "c.db"}"\n  output_dir: "{tmp_path / "o"}"\n',
+        encoding="utf-8",
+    )
+    (cfg_dir / "sources.yaml").write_text(
+        "sources:\n  netkeiba:\n    name: netkeiba\n    category: keiba\n"
+        "    fetch_method: rss\n    enabled: true\n    base_url: https://example.com\n",
+        encoding="utf-8",
+    )
+    db = Database(load_config(cfg_dir).crawler.database_path)
+    db.upsert_source(_src("netkeiba", "netkeiba"))
+    db.upsert_article(_art(1, title="鳴尾記念の展望"))
+    db.upsert_article(_art(2, title="鳴尾記念にデビットバローズ"))
+
+    out = tmp_path / "topic.md"
+    runner = CliRunner()
+    res = runner.invoke(main, [
+        "topic", "鳴尾記念", "デビットバローズ", "--match-all",
+        "--out", str(out), "--config-dir", str(cfg_dir),
+    ])
+    assert res.exit_code == 0, res.output
+    text = out.read_text(encoding="utf-8")
+    assert "match: all" in text
+    assert "鳴尾記念 × デビットバローズ" in text
+    assert "鳴尾記念の展望" not in text
+    assert "鳴尾記念にデビットバローズ" in text
+
+    res = runner.invoke(
+        main, ["topic", "鳴尾記念", "存在しない馬", "--match-all", "--config-dir", str(cfg_dir)]
+    )
+    assert res.exit_code == 0
+    assert "鳴尾記念 × 存在しない馬" in res.output

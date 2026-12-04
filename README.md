@@ -285,12 +285,15 @@ uv run news-crawler search "重賞" --category official
 
 馬名・騎手名などを含む記事を**全件**集めて、古い順の時系列 Markdown にします（上限なし）。
 タイトルと要約（原文・AI 日本語版）の部分一致で、複数の語は OR 条件です。
+`--match-all` を付けると AND 条件（全語を含む記事だけ）になります。語ごとに違うフィールドで一致してもよいので、「レース名 × 馬名」の絞り込みに使えます。
+馬名は DB の表記（例: デビットバローズ）で指定し、表記が不明なら先に `search`（FTS5/BM25）で候補を確認してください。
 見出しが同じ記事は媒体が違っても1件にまとめます。
 
 ```bash
 uv run news-crawler topic ジュウリョクピエロ ピエちゃん --since 2026-09-01   # 標準出力へ
 uv run news-crawler topic 今村聖奈 --days 30 --out topics/今村聖奈.md       # ファイルへ
 uv run news-crawler topic 武豊 --in-content --include-duplicates          # 本文・重複記事も対象
+uv run news-crawler topic 鳴尾記念 デビットバローズ --match-all --in-content --since 2026-11-01   # 全語を含む記事だけ（レース名×馬名）
 ```
 
 ---

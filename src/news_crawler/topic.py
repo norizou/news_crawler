@@ -37,10 +37,14 @@ def find_topic_articles(
     end: date | None = None,
     in_content: bool = False,
     include_duplicates: bool = False,
+    match_all: bool = False,
 ) -> list[Article]:
     """Matching articles within [start, end] (inclusive, by digest date), oldest first."""
     arts = db.find_articles_by_keywords(
-        keywords, in_content=in_content, exclude_duplicates=not include_duplicates
+        keywords,
+        in_content=in_content,
+        exclude_duplicates=not include_duplicates,
+        match_all=match_all,
     )
     picked = [
         a
@@ -92,16 +96,19 @@ def render_topic(
     start: date | None = None,
     end: date | None = None,
     generated_at: datetime | None = None,
+    match_all: bool = False,
 ) -> str:
     """Markdown timeline grouped by day (oldest first)."""
     all_arts = [a for it in items for a in it.articles]
     days = [article_date(it.primary) for it in items]
     first = start or (min(days) if days else None)
     last = end or (max(days) if days else None)
+    joiner = " × " if match_all else " / "
     meta = {
-        "title": f"ニュースまとめ: {' / '.join(keywords)}",
+        "title": f"ニュースまとめ: {joiner.join(keywords)}",
         "tags": ["news", "topic"],
         "keywords": list(keywords),
+        "match": "all" if match_all else "any",
         "period_start": first.isoformat() if first else None,
         "period_end": last.isoformat() if last else None,
         "article_count": len(all_arts),
@@ -109,7 +116,7 @@ def render_topic(
         "generated_at": (generated_at or datetime.now()).strftime("%Y-%m-%d %H:%M"),
     }
     lines = ["---", yaml.safe_dump(meta, allow_unicode=True, sort_keys=False).rstrip(), "---", ""]
-    lines.append(f"# ニュースまとめ: {' / '.join(keywords)}")
+    lines.append(f"# ニュースまとめ: {joiner.join(keywords)}")
     lines.append("")
     lines.append(
         f"{meta['period_start']} 〜 {meta['period_end']}・{len(items)} 件"

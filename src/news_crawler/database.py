@@ -1136,11 +1136,15 @@ class Database:
         *,
         in_content: bool = False,
         exclude_duplicates: bool = True,
+        match_all: bool = False,
     ) -> list[Article]:
-        """Articles whose title/summary (original or Japanese) contain any keyword.
+        """Articles whose title/summary (original or Japanese) contain the keywords.
 
         Plain substring match (LIKE) instead of FTS: exhaustive and independent of the
         trigram minimum length, which matters for collecting every mention of a topic.
+        With ``match_all`` every keyword must match somewhere in the article (AND),
+        though different keywords may match in different fields; otherwise any
+        keyword is enough (OR).
         """
         terms = [k for k in (kw.strip() for kw in keywords) if k]
         if not terms:
@@ -1148,14 +1152,17 @@ class Database:
         fields = ["title", "summary", "title_ja", "summary_ja"]
         if in_content:
             fields.append("content")
-        clauses: list[str] = []
+        groups: list[str] = []
         params: list[Any] = []
         for term in terms:
             escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            term_clauses: list[str] = []
             for field in fields:
-                clauses.append(f"{field} LIKE ? ESCAPE '\\'")
+                term_clauses.append(f"{field} LIKE ? ESCAPE '\\'")
                 params.append(f"%{escaped}%")
-        query = f"SELECT * FROM articles WHERE ({' OR '.join(clauses)})"
+            groups.append(f"({' OR '.join(term_clauses)})")
+        joiner = " AND " if match_all else " OR "
+        query = f"SELECT * FROM articles WHERE ({joiner.join(groups)})"
         if exclude_duplicates:
             query += " AND duplicate_of_id IS NULL"
         query += " ORDER BY COALESCE(published_at, fetched_at), id"

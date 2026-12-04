@@ -675,6 +675,8 @@ def search(query: str, category: str | None, limit: int, config_dir: Path) -> No
               help="Also match the article body (noisier: result lists etc.).")
 @click.option("--include-duplicates", is_flag=True, default=False,
               help="Keep articles marked as duplicates by dedupe.")
+@click.option("--match-all", is_flag=True, default=False,
+              help="Require every keyword (AND) instead of any (OR), e.g. race name + horse name.")
 @click.option("--out", "-o", type=click.Path(dir_okay=False, path_type=Path), default=None,
               help="Write Markdown to this file instead of stdout.")
 @click.option(
@@ -690,10 +692,14 @@ def topic(
     days: int | None,
     in_content: bool,
     include_duplicates: bool,
+    match_all: bool,
     out: Path | None,
     config_dir: Path,
 ) -> None:
-    """Timeline of every article mentioning KEYWORDS (OR), oldest first, as Markdown."""
+    """Timeline of every article mentioning KEYWORDS, oldest first, as Markdown.
+
+    KEYWORDS are OR-matched by default, AND-matched with --match-all.
+    """
     from news_crawler.topic import collapse_same_story, find_topic_articles, render_topic
 
     app_config = load_config(config_dir)
@@ -707,14 +713,16 @@ def topic(
     arts = find_topic_articles(
         db, list(keywords), start=start, end=end,
         in_content=in_content, include_duplicates=include_duplicates,
+        match_all=match_all,
     )
     if not arts:
-        console.print(f"[yellow]No articles found for:[/yellow] {' / '.join(keywords)}")
+        joiner = " × " if match_all else " / "
+        console.print(f"[yellow]No articles found for:[/yellow] {joiner.join(keywords)}")
         return
 
     items = collapse_same_story(arts)
     names = {k: src.name for k, src in app_config.sources.items()}
-    md = render_topic(list(keywords), items, names, start=start, end=end)
+    md = render_topic(list(keywords), items, names, start=start, end=end, match_all=match_all)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(md, encoding="utf-8")

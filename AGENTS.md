@@ -81,6 +81,7 @@ uv run news-crawler search "キーワード"
 
 # キーワードを含む記事を全件・古い順の時系列 Markdown に（複数語は OR。要約づくり用。--out でファイルへ）
 uv run news-crawler topic ジュウリョクピエロ ピエちゃん --since 2026-09-01 [--until ...] [--in-content] [--out PATH]
+uv run news-crawler topic 鳴尾記念 デビットバローズ --match-all --in-content --since 2026-11-01   # 全語を含む記事だけ（レース名×馬名）。--match-all で AND 条件。馬名は DB の表記で指定し、不明なら先に search（FTS5/BM25）で候補を確認
 
 # 統計確認 (AI処理ステータス含む)
 uv run news-crawler stats
