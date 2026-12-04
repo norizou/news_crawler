@@ -281,6 +281,19 @@ uv run news-crawler search "武豊"
 uv run news-crawler search "重賞" --category official
 ```
 
+### 名前の表記ゆれ候補（`names-sync` / `suggest-name`）
+
+`search`・`topic`・`search-comments` が 0 件だったとき、馬名・騎手名・調教師名の表記ゆれ（例: デビッドバローズ → デビットバローズ）と思われる場合は `もしかして: …` の候補を表示します（候補を出すだけで、クエリの書き換えはしません）。
+名前の正本は PC-KEIBA DB で、`names-sync` が `data/name_dict.tsv`（gitignore 対象）にスナップショットします。検索自体に PostgreSQL は不要です。新馬が足りなくなったら（目安: 月1回程度）`names-sync` で更新してください。パスワードは `PGPASSWORD` 環境変数か `~/.pgpass` で渡します。
+
+```bash
+# 名前辞書の更新（PC-KEIBA から取得。PCKEIBA_DSN または --dsn で接続先を指定可）
+PGPASSWORD=**** uv run news-crawler names-sync
+
+# 表記の候補を調べる（記事ヒット数付き）
+uv run news-crawler suggest-name デビッドバローズ 岩田望來 上村師
+```
+
 ### キーワード別の時系列まとめ（`topic`）
 
 馬名・騎手名などを含む記事を**全件**集めて、古い順の時系列 Markdown にします（上限なし）。

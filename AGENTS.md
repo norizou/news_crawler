@@ -79,6 +79,11 @@ uv run news-crawler digest --days 7 --only-summarized
 # 検索 (FTS5、英文・日本語対応)
 uv run news-crawler search "キーワード"
 
+# 馬名・騎手名・調教師名の名前辞書（PC-KEIBA から data/name_dict.tsv へ。月1回程度・新馬が出ないときに更新。パスワードは PGPASSWORD / ~/.pgpass）
+uv run news-crawler names-sync [--dsn postgresql://...]
+# 表記ゆれ候補を調べる。search/topic/search-comments が 0 件のときは自動で「もしかして」を表示する（クエリは書き換えない）
+uv run news-crawler suggest-name デビッドバローズ 岩田望來 上村師
+
 # キーワードを含む記事を全件・古い順の時系列 Markdown に（複数語は OR。要約づくり用。--out でファイルへ）
 uv run news-crawler topic ジュウリョクピエロ ピエちゃん --since 2026-09-01 [--until ...] [--in-content] [--out PATH]
 uv run news-crawler topic 鳴尾記念 デビットバローズ --match-all --in-content --since 2026-11-01   # 全語を含む記事だけ（レース名×馬名）。--match-all で AND 条件。馬名は DB の表記で指定し、不明なら先に search（FTS5/BM25）で候補を確認

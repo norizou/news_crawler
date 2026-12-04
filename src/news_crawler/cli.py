@@ -21,6 +21,14 @@ from news_crawler.horse_comments import (
     resolve_csv_paths,
     search_comments,
 )
+from news_crawler.name_suggest import (
+    NameDictError,
+    default_name_dict_path,
+    fetch_names_from_pckeiba,
+    load_name_dict,
+    save_name_dict,
+    suggest_names,
+)
 from news_crawler.reporting import generate_markdown_report, resolve_report_period
 from news_crawler.target_exporter import TargetCommentExporter, get_latest_race_date
 
@@ -611,6 +619,104 @@ def enrich(
         _refresh_weekly_digests(app_config, days=days, date_range=digest_range)
 
 
+def _print_name_suggestions(db: Database, app_config: AppConfig, queries: list[str]) -> None:
+    """Print もしかして candidates for 0-hit queries (never rewrites the query)."""
+    dict_path = default_name_dict_path(app_config.crawler.database_path)
+    if not dict_path.exists():
+        console.print(
+            "[dim]名前辞書がありません: uv run news-crawler names-sync を実行してください[/dim]"
+        )
+        return
+    entries = load_name_dict(dict_path)
+    if not entries:
+        return
+    seen_queries: set[str] = set()
+    for q in queries:
+        if not q or not q.strip() or q in seen_queries:
+            continue
+        seen_queries.add(q)
+        for sug in suggest_names(q, entries):
+            hits = len(db.find_articles_by_keywords([sug.name], in_content=True))
+            console.print(
+                f"もしかして: {sug.name}（{sug.label}・記事 {hits} 件）"
+            )
+
+
+@main.command("names-sync")
+@click.option(
+    "--dsn",
+    type=str,
+    default=None,
+    help=(
+        "PC-KEIBA DSN (default: env PCKEIBA_DSN or "
+        "postgresql://postgres@localhost:5432/pckeiba). "
+        "Password via PGPASSWORD or ~/.pgpass."
+    ),
+)
+@click.option("--out", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Output TSV path (default: name_dict.tsv next to the articles DB).")
+@click.option(
+    "--config-dir",
+    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
+    default="config",
+    help="Path to configuration directory.",
+)
+def names_sync(dsn: str | None, out: Path | None, config_dir: Path) -> None:
+    """Snapshot horse/jockey/trainer names from PC-KEIBA into a local TSV."""
+    import os
+    from collections import Counter
+
+    app_config = load_config(config_dir)
+    dsn = dsn or os.environ.get("PCKEIBA_DSN") or "postgresql://postgres@localhost:5432/pckeiba"
+    try:
+        entries = fetch_names_from_pckeiba(dsn)
+    except NameDictError as e:
+        console.print(f"[red]Error:[/red] {e}")
+        raise SystemExit(1) from e
+    path = out or default_name_dict_path(app_config.crawler.database_path)
+    save_name_dict(path, entries)
+    counts = Counter(e.kind for e in entries)
+    per_kind = ", ".join(
+        f"{kind}: {counts.get(kind, 0)}" for kind in ("horse", "jockey", "trainer")
+    )
+    console.print(f"[green]Wrote {len(entries)} names ({per_kind}) to[/green] {path}")
+
+
+@main.command("suggest-name")
+@click.argument("queries", nargs=-1, required=True)
+@click.option("--limit", "-l", type=int, default=5, show_default=True,
+              help="Max candidates per query.")
+@click.option(
+    "--config-dir",
+    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
+    default="config",
+    help="Path to configuration directory.",
+)
+def suggest_name_cmd(queries: tuple[str, ...], limit: int, config_dir: Path) -> None:
+    """Suggest canonical horse/jockey/trainer names for possibly misspelled QUERIES."""
+    app_config = load_config(config_dir)
+    db = Database(app_config.crawler.database_path)
+    dict_path = default_name_dict_path(app_config.crawler.database_path)
+    if not dict_path.exists():
+        console.print(
+            "[yellow]名前辞書がありません: "
+            "uv run news-crawler names-sync を実行してください[/yellow]"
+        )
+        return
+    entries = load_name_dict(dict_path)
+    for q in queries:
+        suggestions = suggest_names(q, entries, limit=limit)
+        if not suggestions:
+            console.print(f"[dim]{q}: 候補なし（正しい表記か、近い名前がありません）[/dim]")
+            continue
+        for sug in suggestions:
+            hits = len(db.find_articles_by_keywords([sug.name], in_content=True))
+            exact = " (loose exact)" if sug.loose_exact else ""
+            console.print(
+                f"{q} -> {sug.name}（{sug.label}・score {sug.score:.2f}{exact}・記事 {hits} 件）"
+            )
+
+
 @main.command()
 @click.argument("query", type=str)
 @click.option(
@@ -642,6 +748,9 @@ def search(query: str, category: str | None, limit: int, config_dir: Path) -> No
 
     if not results:
         console.print(f"[yellow]No articles found matching query:[/yellow] '{query}'")
+        tokens = [t for t in query.split() if t]
+        queries = [query] + ([t for t in tokens if t != query] if len(tokens) > 1 else [])
+        _print_name_suggestions(db, app_config, queries)
         return
 
     console.print(f"[green]Found {len(results)} matches for '[bold]{query}[/bold]':[/green]\n")
@@ -718,6 +827,11 @@ def topic(
     if not arts:
         joiner = " × " if match_all else " / "
         console.print(f"[yellow]No articles found for:[/yellow] {joiner.join(keywords)}")
+        missing = [
+            kw for kw in keywords
+            if not db.find_articles_by_keywords([kw], in_content=True)
+        ]
+        _print_name_suggestions(db, app_config, missing)
         return
 
     items = collapse_same_story(arts)
@@ -1320,6 +1434,8 @@ def search_comments_cmd(
     )
     if not results:
         console.print("[yellow]No matching comments.[/yellow]")
+        queries = [v for v in [query, horse, speaker] if v]
+        _print_name_suggestions(db, app_config, queries)
         return
     table = Table(title=f"短評・談話: {len(results)} 件")
     table.add_column("レース", no_wrap=True)
